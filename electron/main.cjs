@@ -7,6 +7,19 @@ const { startLanServer, getLocalIPv4Addresses } = require('./lanServer.cjs');
 
 let mainWindow = null;
 let lanServerHandle = null;
+let isShuttingDown = false;
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+}
 
 const DEFAULT_CONFIG = {
   role: 'host',
@@ -49,15 +62,19 @@ function getNetworkInfo(config) {
   };
 }
 
-async function applyServerRole(config) {
-  if (lanServerHandle) {
-    try {
-      await lanServerHandle.close();
-    } catch (err) {
-      console.error('Error stopping LAN server:', err);
-    }
-    lanServerHandle = null;
+async function stopLanServerFast() {
+  if (!lanServerHandle) return;
+  const handle = lanServerHandle;
+  lanServerHandle = null;
+  try {
+    await handle.close();
+  } catch (err) {
+    console.error('Error stopping LAN server:', err);
   }
+}
+
+async function applyServerRole(config) {
+  await stopLanServerFast();
 
   if (config.role === 'host') {
     try {
@@ -177,9 +194,16 @@ app.whenReady().then(async () => {
     await checkUpdatesSafely();
   });
 
-  ipcMain.handle('install-update', () => {
+  ipcMain.handle('install-update', async () => {
     if (app.isPackaged) {
-      autoUpdater.quitAndInstall();
+      isShuttingDown = true;
+      await stopLanServerFast();
+      for (const win of BrowserWindow.getAllWindows()) {
+        win.removeAllListeners('close');
+      }
+      setImmediate(() => {
+        autoUpdater.quitAndInstall(false, true);
+      });
     }
   });
 
@@ -197,14 +221,13 @@ app.whenReady().then(async () => {
   });
 });
 
-app.on('before-quit', async () => {
-  if (lanServerHandle) {
-    try {
-      await lanServerHandle.close();
-    } catch {
-      // ignore
-    }
-    lanServerHandle = null;
+app.on('before-quit', (event) => {
+  if (lanServerHandle && !isShuttingDown) {
+    event.preventDefault();
+    isShuttingDown = true;
+    stopLanServerFast().finally(() => {
+      app.quit();
+    });
   }
 });
 

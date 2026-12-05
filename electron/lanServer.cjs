@@ -64,6 +64,11 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
   app.use(express.json({ limit: '10mb' }));
 
   const server = http.createServer(app);
+  const sockets = new Set();
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
   const wss = new WebSocketServer({ server, path: '/ws' });
 
   function getClientsCount() {
@@ -254,6 +259,16 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         getClientsCount,
         close: () =>
           new Promise((resClose) => {
+            let resolved = false;
+            const done = () => {
+              if (!resolved) {
+                resolved = true;
+                clearTimeout(timer);
+                resClose();
+              }
+            };
+            const timer = setTimeout(done, 400);
+
             for (const client of wss.clients) {
               try {
                 client.terminate();
@@ -261,8 +276,22 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
                 // ignore
               }
             }
+            for (const socket of sockets) {
+              try {
+                socket.destroy();
+              } catch {
+                // ignore
+              }
+            }
+            if (typeof server.closeAllConnections === 'function') {
+              try {
+                server.closeAllConnections();
+              } catch {
+                // ignore
+              }
+            }
             wss.close(() => {
-              server.close(() => resClose());
+              server.close(() => done());
             });
           }),
       });
