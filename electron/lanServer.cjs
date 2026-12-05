@@ -137,13 +137,20 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       return res.status(400).json({ error: 'Movimiento inválido' });
     }
 
-    state.movements = [movement, ...state.movements];
-    if (costRecord && costRecord.id) {
+    let changed = false;
+    if (!state.movements.some((m) => m.id === movement.id)) {
+      state.movements = [movement, ...state.movements];
+      changed = true;
+    }
+    if (costRecord && costRecord.id && !state.costHistory.some((c) => c.id === costRecord.id)) {
       state.costHistory = [costRecord, ...state.costHistory];
+      changed = true;
     }
 
-    saveState();
-    broadcastState();
+    if (changed) {
+      saveState();
+      broadcastState();
+    }
     return res.json(state);
   });
 
@@ -184,9 +191,11 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     if (!costRecord || !costRecord.id || !costRecord.productId) {
       return res.status(400).json({ error: 'Registro de costo inválido' });
     }
-    state.costHistory = [costRecord, ...state.costHistory];
-    saveState();
-    broadcastState();
+    if (!state.costHistory.some((c) => c.id === costRecord.id)) {
+      state.costHistory = [costRecord, ...state.costHistory];
+      saveState();
+      broadcastState();
+    }
     return res.json(state);
   });
 
@@ -202,6 +211,9 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     const product = req.body;
     if (!product || !product.id || !product.name) {
       return res.status(400).json({ error: 'Producto inválido' });
+    }
+    if (state.products.some((p) => p.id === product.id)) {
+      return res.json(state);
     }
     const exists = state.products.some(
       (p) => normalizeText(p.name) === normalizeText(product.name)

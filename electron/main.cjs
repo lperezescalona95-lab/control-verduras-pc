@@ -1,12 +1,15 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const zlib = require('zlib');
 const { autoUpdater } = require('electron-updater');
 const { startLanServer, getLocalIPv4Addresses } = require('./lanServer.cjs');
 
 let mainWindow = null;
 let lanServerHandle = null;
+let tray = null;
+let forceQuit = false;
 let isShuttingDown = false;
 
 const gotLock = app.requestSingleInstanceLock();
@@ -15,6 +18,7 @@ if (!gotLock) {
 } else {
   app.on('second-instance', () => {
     if (mainWindow) {
+      if (!mainWindow.isVisible()) mainWindow.show();
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
     }
@@ -27,7 +31,88 @@ const DEFAULT_CONFIG = {
   port: 4789,
   userName: '',
   configured: false,
+  minimizeToTray: true,
 };
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k += 1) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function createTrayImage() {
+  const size = 32;
+  const raw = Buffer.alloc(size * (1 + size * 4));
+  const cx = (size - 1) / 2;
+  const cy = (size - 1) / 2;
+
+  for (let y = 0; y < size; y += 1) {
+    const rowStart = y * (1 + size * 4);
+    raw[rowStart] = 0; // PNG filter type 0
+    for (let x = 0; x < size; x += 1) {
+      const idx = rowStart + 1 + x * 4;
+      const dx = x - cx;
+      const dy = y - cy;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+
+      if (dist <= 14.2) {
+        // Leaf-like white mark inside emerald circle
+        const leafNorm = Math.abs(dx + dy * 0.45) + Math.abs(dx - dy * 0.85) * 0.35;
+        const insideLeaf = dist < 7.5 && leafNorm < 5.2;
+        if (insideLeaf) {
+          raw[idx] = 240;
+          raw[idx + 1] = 253;
+          raw[idx + 2] = 244;
+          raw[idx + 3] = 255;
+        } else {
+          // Emerald-600 (#059669)
+          raw[idx] = 5;
+          raw[idx + 1] = 150;
+          raw[idx + 2] = 105;
+          raw[idx + 3] = 255;
+        }
+      } else {
+        raw[idx] = 0;
+        raw[idx + 1] = 0;
+        raw[idx + 2] = 0;
+        raw[idx + 3] = 0;
+      }
+    }
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const idat = zlib.deflateSync(raw);
+  const pngBuffer = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', idat),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+
+  return nativeImage.createFromBuffer(pngBuffer);
+}
 
 function getConfigPath() {
   return path.join(app.getPath('userData'), 'lan-config.json');
@@ -62,6 +147,64 @@ function getNetworkInfo(config) {
   };
 }
 
+function showMainWindow() {
+  if (!mainWindow) {
+    createWindow();
+    return;
+  }
+  if (!mainWindow.isVisible()) mainWindow.show();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.focus();
+}
+
+function destroyTray() {
+  if (tray) {
+    try {
+      tray.destroy();
+    } catch {
+      // ignore
+    }
+    tray = null;
+  }
+}
+
+function syncTray(config) {
+  const shouldUseTray = config.role === 'host' && config.minimizeToTray !== false;
+  if (!shouldUseTray) {
+    destroyTray();
+    return;
+  }
+
+  if (!tray) {
+    const icon = createTrayImage();
+    tray = new Tray(icon);
+    tray.setToolTip('Control Verduras — Servidor LAN activo');
+    tray.on('click', () => showMainWindow());
+    tray.on('double-click', () => showMainWindow());
+  }
+
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: 'Abrir Control Verduras',
+      click: () => showMainWindow(),
+    },
+    {
+      label: `Servidor LAN activo (puerto ${Number(config.port) || 4789})`,
+      enabled: false,
+    },
+    { type: 'separator' },
+    {
+      label: 'Salir completamente',
+      click: () => {
+        forceQuit = true;
+        destroyTray();
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(contextMenu);
+}
+
 async function stopLanServerFast() {
   if (!lanServerHandle) return;
   const handle = lanServerHandle;
@@ -88,6 +231,8 @@ async function applyServerRole(config) {
       console.error('Failed to start LAN server:', err);
     }
   }
+
+  syncTray(config);
 }
 
 function emitUpdateStatus(status) {
@@ -124,7 +269,6 @@ function setupAutoUpdater() {
   });
 
   autoUpdater.on('error', () => {
-    // Offline or LAN-only mode: fail silently without blocking the user
     emitUpdateStatus({ status: 'offline' });
   });
 }
@@ -154,6 +298,18 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+
+  mainWindow.on('close', (event) => {
+    const cfg = loadConfig();
+    if (!forceQuit && !isShuttingDown && cfg.role === 'host' && cfg.minimizeToTray !== false) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
   });
 
   const devUrl = process.env.ELECTRON_DEV_URL;
@@ -196,7 +352,9 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('install-update', async () => {
     if (app.isPackaged) {
+      forceQuit = true;
       isShuttingDown = true;
+      destroyTray();
       await stopLanServerFast();
       for (const win of BrowserWindow.getAllWindows()) {
         win.removeAllListeners('close');
@@ -222,6 +380,8 @@ app.whenReady().then(async () => {
 });
 
 app.on('before-quit', (event) => {
+  forceQuit = true;
+  destroyTray();
   if (lanServerHandle && !isShuttingDown) {
     event.preventDefault();
     isShuttingDown = true;
@@ -232,6 +392,10 @@ app.on('before-quit', (event) => {
 });
 
 app.on('window-all-closed', () => {
+  const cfg = loadConfig();
+  if (!forceQuit && cfg.role === 'host' && cfg.minimizeToTray !== false) {
+    return;
+  }
   if (process.platform !== 'darwin') {
     app.quit();
   }

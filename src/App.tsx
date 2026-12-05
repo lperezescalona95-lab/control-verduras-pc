@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowDownCircle,
   ArrowUpCircle,
@@ -55,8 +56,14 @@ import {
   connectLanWebSocket,
   detectWebLanOrigin,
   fetchLanState,
+  LanApiError,
   type LanConnectionStatus,
 } from './utils/lanClient';
+import {
+  enqueueOfflineAction,
+  flushOfflineQueue,
+  loadOfflineQueue,
+} from './utils/offlineQueue';
 import { DashboardView } from './components/DashboardView';
 import { MovementEntryView } from './components/MovementEntryView';
 import { ExportView } from './components/ExportView';
@@ -114,6 +121,11 @@ export function App() {
   const [lanBaseUrl, setLanBaseUrl] = useState<string | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<LanConnectionStatus>('local');
   const [clientsCount, setClientsCount] = useState<number>(1);
+  const [pendingQueueCount, setPendingQueueCount] = useState<number>(
+    () => loadOfflineQueue().length
+  );
+  const [isSyncingQueue, setIsSyncingQueue] = useState(false);
+  const syncingRef = useRef(false);
   const [showSetupModal, setShowSetupModal] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ status: 'idle' });
   const [userName, setUserName] = useState<string>(() => {
@@ -157,18 +169,18 @@ export function App() {
     }
   }, [darkMode]);
 
-  // Persist localStorage only when running in standalone local mode
+  // Always persist local cache so offline Client PCs keep catalog & movements ready
   useEffect(() => {
-    if (!lanBaseUrl) saveProducts(products);
-  }, [products, lanBaseUrl]);
+    saveProducts(products);
+  }, [products]);
 
   useEffect(() => {
-    if (!lanBaseUrl) saveMovements(movements);
-  }, [movements, lanBaseUrl]);
+    saveMovements(movements);
+  }, [movements]);
 
   useEffect(() => {
-    if (!lanBaseUrl) saveCostHistory(costHistory);
-  }, [costHistory, lanBaseUrl]);
+    saveCostHistory(costHistory);
+  }, [costHistory]);
 
   useEffect(() => {
     if (!toast) return;
@@ -181,6 +193,37 @@ export function App() {
     if (Array.isArray(state.movements)) setMovements(state.movements);
     if (Array.isArray(state.costHistory)) setCostHistory(state.costHistory);
   }, []);
+
+  const syncPendingQueue = useCallback(
+    async (baseUrl: string, showSuccessToast = true) => {
+      if (syncingRef.current) return;
+      if (loadOfflineQueue().length === 0) {
+        setPendingQueueCount(0);
+        return;
+      }
+
+      syncingRef.current = true;
+      setIsSyncingQueue(true);
+      try {
+        const res = await flushOfflineQueue(baseUrl);
+        setPendingQueueCount(res.remainingCount);
+        if (res.latestState) {
+          applyLanState(res.latestState);
+        }
+        if (res.syncedCount > 0 && showSuccessToast) {
+          showToast(
+            `Sincronizado: ${res.syncedCount} ${
+              res.syncedCount === 1 ? 'cambio enviado' : 'cambios enviados'
+            } a la PC Principal.`
+          );
+        }
+      } finally {
+        syncingRef.current = false;
+        setIsSyncingQueue(false);
+      }
+    },
+    [applyLanState, showToast]
+  );
 
   // Initialize Electron config / Web LAN origin detection
   useEffect(() => {
@@ -246,6 +289,10 @@ export function App() {
     fetchLanState(lanBaseUrl)
       .then(async (state) => {
         if (cancelled) return;
+        if (loadOfflineQueue().length > 0) {
+          await syncPendingQueue(lanBaseUrl, true);
+          return;
+        }
         if (!state.products || state.products.length === 0) {
           const seeded = await apiSeedProducts(lanBaseUrl, INITIAL_VENEZUELA_PRODUCTS);
           if (!cancelled) applyLanState(seeded);
@@ -261,7 +308,10 @@ export function App() {
 
     const disconnect = connectLanWebSocket(lanBaseUrl, {
       onState: (state) => {
-        if (!cancelled) applyLanState(state);
+        if (cancelled) return;
+        if (loadOfflineQueue().length === 0) {
+          applyLanState(state);
+        }
       },
       onStatusChange: (status) => {
         if (!cancelled) setConnectionStatus(status);
@@ -275,7 +325,14 @@ export function App() {
       cancelled = true;
       disconnect();
     };
-  }, [lanBaseUrl, applyLanState]);
+  }, [lanBaseUrl, applyLanState, syncPendingQueue]);
+
+  // Auto-flush offline queue whenever LAN reconnects
+  useEffect(() => {
+    if (lanBaseUrl && connectionStatus === 'connected' && pendingQueueCount > 0) {
+      syncPendingQueue(lanBaseUrl, true);
+    }
+  }, [lanBaseUrl, connectionStatus, pendingQueueCount, syncPendingQueue]);
 
   const handleSaveLanConfig = async (nextConfig: LanConfig) => {
     setUserName(nextConfig.userName);
@@ -360,7 +417,19 @@ export function App() {
         applyLanState(nextState);
         showToast(`Costo guardado: ${formatCost(payload.cost)}`);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Error de red LAN.', 'error');
+        if (err instanceof LanApiError) {
+          showToast(err.message, 'error');
+          return;
+        }
+        setCostHistory((prev) => [record, ...prev]);
+        const nextQueue = enqueueOfflineAction({
+          id: generateId(),
+          op: 'add-cost',
+          costRecord: record,
+          createdAt: new Date().toISOString(),
+        });
+        setPendingQueueCount(nextQueue.length);
+        showToast(`Costo guardado offline (${nextQueue.length} pendiente${nextQueue.length === 1 ? '' : 's'}).`);
       }
       return;
     }
@@ -378,7 +447,19 @@ export function App() {
         applyLanState(nextState);
         showToast('Costo eliminado.');
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Error de red LAN.', 'error');
+        if (err instanceof LanApiError) {
+          showToast(err.message, 'error');
+          return;
+        }
+        setCostHistory((prev) => prev.filter((c) => c.id !== costId));
+        const nextQueue = enqueueOfflineAction({
+          id: generateId(),
+          op: 'delete-cost',
+          costId,
+          createdAt: new Date().toISOString(),
+        });
+        setPendingQueueCount(nextQueue.length);
+        showToast(`Eliminación guardada offline (${nextQueue.length} pendiente${nextQueue.length === 1 ? '' : 's'}).`);
       }
       return;
     }
@@ -402,37 +483,40 @@ export function App() {
     const activeUser = userName.trim() || undefined;
 
     if (payload.id) {
+      const patch = {
+        quantity: payload.quantity,
+        billedQuantity: payload.billedQuantity,
+        cost: payload.cost,
+        unit: payload.unit,
+        date: payload.date,
+        note: payload.note || undefined,
+      };
       if (lanBaseUrl) {
         try {
-          const nextState = await apiUpdateMovement(lanBaseUrl, payload.id, {
-            quantity: payload.quantity,
-            billedQuantity: payload.billedQuantity,
-            cost: payload.cost,
-            unit: payload.unit,
-            date: payload.date,
-            note: payload.note || undefined,
-          });
+          const nextState = await apiUpdateMovement(lanBaseUrl, payload.id, patch);
           applyLanState(nextState);
           showToast('Registro actualizado en red LAN.');
         } catch (err) {
-          showToast(err instanceof Error ? err.message : 'Error al actualizar en LAN.', 'error');
-          return;
+          if (err instanceof LanApiError) {
+            showToast(err.message, 'error');
+            return;
+          }
+          setMovements((prev) =>
+            prev.map((m) => (m.id === payload.id ? { ...m, ...patch } : m))
+          );
+          const nextQueue = enqueueOfflineAction({
+            id: generateId(),
+            op: 'update-movement',
+            movementId: payload.id,
+            patch,
+            createdAt: new Date().toISOString(),
+          });
+          setPendingQueueCount(nextQueue.length);
+          showToast(`Actualización guardada offline (${nextQueue.length} pendiente${nextQueue.length === 1 ? '' : 's'}).`);
         }
       } else {
         setMovements((prev) =>
-          prev.map((m) =>
-            m.id === payload.id
-              ? {
-                  ...m,
-                  quantity: payload.quantity,
-                  billedQuantity: payload.billedQuantity,
-                  cost: payload.cost,
-                  unit: payload.unit,
-                  date: payload.date,
-                  note: payload.note || undefined,
-                }
-              : m
-          )
+          prev.map((m) => (m.id === payload.id ? { ...m, ...patch } : m))
         );
         showToast('Registro actualizado correctamente.');
       }
@@ -468,13 +552,32 @@ export function App() {
             }
           : undefined;
 
+      let savedOffline = false;
+      let offlinePendingTotal = 0;
+
       if (lanBaseUrl) {
         try {
           const nextState = await apiAddMovement(lanBaseUrl, newMovement, newCostRecord);
           applyLanState(nextState);
         } catch (err) {
-          showToast(err instanceof Error ? err.message : 'Error al guardar en LAN.', 'error');
-          return;
+          if (err instanceof LanApiError) {
+            showToast(err.message, 'error');
+            return;
+          }
+          setMovements((prev) => [newMovement, ...prev]);
+          if (newCostRecord) {
+            setCostHistory((prev) => [newCostRecord, ...prev]);
+          }
+          const nextQueue = enqueueOfflineAction({
+            id: generateId(),
+            op: 'add-movement',
+            movement: newMovement,
+            costRecord: newCostRecord,
+            createdAt: nowIso,
+          });
+          setPendingQueueCount(nextQueue.length);
+          savedOffline = true;
+          offlinePendingTotal = nextQueue.length;
         }
       } else {
         setMovements((prev) => [newMovement, ...prev]);
@@ -483,7 +586,11 @@ export function App() {
         }
       }
 
-      if (payload.type === 'merma') {
+      if (savedOffline) {
+        showToast(
+          `Guardado offline (${offlinePendingTotal} pendiente${offlinePendingTotal === 1 ? '' : 's'} por sincronizar)`
+        );
+      } else if (payload.type === 'merma') {
         showToast(`Merma guardada: ${payload.product.name} (${payload.quantity} ${payload.unit})`);
       } else if (payload.supplier === 'timote') {
         showToast(
@@ -509,7 +616,19 @@ export function App() {
         applyLanState(nextState);
         showToast('Registro eliminado.');
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Error al eliminar en LAN.', 'error');
+        if (err instanceof LanApiError) {
+          showToast(err.message, 'error');
+          return;
+        }
+        setMovements((prev) => prev.filter((m) => m.id !== id));
+        const nextQueue = enqueueOfflineAction({
+          id: generateId(),
+          op: 'delete-movement',
+          movementId: id,
+          createdAt: new Date().toISOString(),
+        });
+        setPendingQueueCount(nextQueue.length);
+        showToast(`Eliminación guardada offline (${nextQueue.length} pendiente${nextQueue.length === 1 ? '' : 's'}).`);
       }
       return;
     }
@@ -524,7 +643,19 @@ export function App() {
         const nextState = await apiAddProduct(lanBaseUrl, product);
         applyLanState(nextState);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Error al agregar producto.', 'error');
+        if (err instanceof LanApiError) {
+          showToast(err.message, 'error');
+          return;
+        }
+        setProducts((prev) => [...prev, product]);
+        const nextQueue = enqueueOfflineAction({
+          id: generateId(),
+          op: 'add-product',
+          product,
+          createdAt: new Date().toISOString(),
+        });
+        setPendingQueueCount(nextQueue.length);
+        showToast(`Producto guardado offline (${nextQueue.length} pendiente${nextQueue.length === 1 ? '' : 's'}).`);
       }
       return;
     }
@@ -537,7 +668,19 @@ export function App() {
         const nextState = await apiDeleteProduct(lanBaseUrl, id);
         applyLanState(nextState);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Error al eliminar producto.', 'error');
+        if (err instanceof LanApiError) {
+          showToast(err.message, 'error');
+          return;
+        }
+        setProducts((prev) => prev.filter((p) => p.id !== id));
+        const nextQueue = enqueueOfflineAction({
+          id: generateId(),
+          op: 'delete-product',
+          productId: id,
+          createdAt: new Date().toISOString(),
+        });
+        setPendingQueueCount(nextQueue.length);
+        showToast(`Eliminación guardada offline (${nextQueue.length} pendiente${nextQueue.length === 1 ? '' : 's'}).`);
       }
       return;
     }
@@ -712,16 +855,25 @@ export function App() {
                 type="button"
                 title={sidebarCollapsed ? item.label : undefined}
                 onClick={() => setActiveTab(item.id)}
-                className={`flex w-full items-center rounded-2xl border py-2.5 text-sm transition ${
+                className={`relative flex w-full items-center rounded-2xl py-2.5 text-sm transition-colors ${
                   sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3.5 text-left'
                 } ${
                   active
-                    ? `${item.activeClass} font-bold shadow-2xs`
-                    : 'border-transparent text-slate-600 hover:bg-slate-900/5 hover:text-slate-900 dark:hover:bg-white/5 dark:hover:text-slate-100'
+                    ? 'font-bold text-slate-900 dark:text-slate-100'
+                    : 'text-slate-600 hover:bg-slate-900/5 hover:text-slate-900 dark:hover:bg-white/5 dark:hover:text-slate-100'
                 }`}
               >
-                {item.icon}
-                {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                {active && (
+                  <motion.div
+                    layoutId="activeSidebarPill"
+                    transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                    className={`absolute inset-0 rounded-2xl border shadow-2xs ${item.activeClass}`}
+                  />
+                )}
+                <span className="relative z-10 flex items-center gap-3">
+                  {item.icon}
+                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                </span>
               </button>
             );
           })}
@@ -789,6 +941,21 @@ export function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Pending offline sync pill */}
+            {pendingQueueCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('red')}
+                className="flex items-center gap-1.5 rounded-full border border-purple-200 bg-purple-50 px-2.5 py-1 text-[11px] font-bold text-purple-700 transition hover:bg-purple-100"
+                title="Cambios pendientes por sincronizar con la PC Principal"
+              >
+                <Clock className="h-3 w-3" />
+                <span>
+                  {pendingQueueCount} pendiente{pendingQueueCount === 1 ? '' : 's'}
+                </span>
+              </button>
+            )}
+
             {/* Update ready button */}
             {updateStatus.status === 'downloaded' && (
               <button
@@ -854,91 +1021,106 @@ export function App() {
           </div>
         </header>
 
-        {/* Main Content Workspace */}
+        {/* Main Content Workspace with fluid page transitions */}
         <main className="flex-1 overflow-y-auto px-4 pt-5 pb-24 md:px-6 md:pb-8">
           <div className="mx-auto max-w-6xl">
-            {activeTab === 'inicio' && (
-              <DashboardView
-                movements={movements}
-                productCount={products.length}
-                onNavigate={setActiveTab}
-                onEditMovement={handleEditMovement}
-                onDeleteMovement={handleDeleteMovement}
-              />
-            )}
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeTab}
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              >
+                {activeTab === 'inicio' && (
+                  <DashboardView
+                    movements={movements}
+                    productCount={products.length}
+                    onNavigate={setActiveTab}
+                    onEditMovement={handleEditMovement}
+                    onDeleteMovement={handleDeleteMovement}
+                  />
+                )}
 
-            {activeTab === 'merma' && (
-              <MovementEntryView
-                type="merma"
-                products={products}
-                movements={movements}
-                costHistory={costHistory}
-                selectedDate={mermaDate}
-                onDateChange={setMermaDate}
-                onSelectProduct={(p) => handleOpenNewEntry('merma', p)}
-                onOpenCostHistory={setCostModalProduct}
-                onDeleteMovement={handleDeleteMovement}
-                onEditMovement={handleEditMovement}
-              />
-            )}
+                {activeTab === 'merma' && (
+                  <MovementEntryView
+                    type="merma"
+                    products={products}
+                    movements={movements}
+                    costHistory={costHistory}
+                    selectedDate={mermaDate}
+                    onDateChange={setMermaDate}
+                    onSelectProduct={(p) => handleOpenNewEntry('merma', p)}
+                    onOpenCostHistory={setCostModalProduct}
+                    onDeleteMovement={handleDeleteMovement}
+                    onEditMovement={handleEditMovement}
+                  />
+                )}
 
-            {activeTab === 'recepcion' && (
-              <MovementEntryView
-                type="recepcion"
-                supplier={recepcionSupplier}
-                onSupplierChange={setRecepcionSupplier}
-                products={products}
-                movements={movements}
-                costHistory={costHistory}
-                selectedDate={recepcionDate}
-                onDateChange={setRecepcionDate}
-                onSelectProduct={(p) => handleOpenNewEntry('recepcion', p)}
-                onOpenCostHistory={setCostModalProduct}
-                onDeleteMovement={handleDeleteMovement}
-                onEditMovement={handleEditMovement}
-              />
-            )}
+                {activeTab === 'recepcion' && (
+                  <MovementEntryView
+                    type="recepcion"
+                    supplier={recepcionSupplier}
+                    onSupplierChange={setRecepcionSupplier}
+                    products={products}
+                    movements={movements}
+                    costHistory={costHistory}
+                    selectedDate={recepcionDate}
+                    onDateChange={setRecepcionDate}
+                    onSelectProduct={(p) => handleOpenNewEntry('recepcion', p)}
+                    onOpenCostHistory={setCostModalProduct}
+                    onDeleteMovement={handleDeleteMovement}
+                    onEditMovement={handleEditMovement}
+                  />
+                )}
 
-            {activeTab === 'excel' && (
-              <ExportView movements={movements} onNotify={showToast} />
-            )}
+                {activeTab === 'excel' && (
+                  <ExportView movements={movements} onNotify={showToast} />
+                )}
 
-            {activeTab === 'catalogo' && (
-              <CatalogView
-                products={products}
-                costHistory={costHistory}
-                onAddProduct={handleAddProduct}
-                onDeleteProduct={handleDeleteProduct}
-                onOpenCostHistory={setCostModalProduct}
-                onNotify={showToast}
-              />
-            )}
+                {activeTab === 'catalogo' && (
+                  <CatalogView
+                    products={products}
+                    costHistory={costHistory}
+                    onAddProduct={handleAddProduct}
+                    onDeleteProduct={handleDeleteProduct}
+                    onOpenCostHistory={setCostModalProduct}
+                    onNotify={showToast}
+                  />
+                )}
 
-            {activeTab === 'historial' && (
-              <HistoryView
-                movements={movements}
-                onEditMovement={handleEditMovement}
-                onDeleteMovement={handleDeleteMovement}
-                onNotify={showToast}
-              />
-            )}
+                {activeTab === 'historial' && (
+                  <HistoryView
+                    movements={movements}
+                    onEditMovement={handleEditMovement}
+                    onDeleteMovement={handleDeleteMovement}
+                    onNotify={showToast}
+                  />
+                )}
 
-            {activeTab === 'red' && (
-              <LanSettingsView
-                isElectron={isElectron}
-                config={lanConfig}
-                networkInfo={networkInfo}
-                connectionStatus={connectionStatus}
-                clientsCount={clientsCount}
-                userName={userName}
-                updateStatus={updateStatus}
-                onUserNameChange={handleUserNameFromSettings}
-                onSaveLanConfig={handleSaveLanConfig}
-                onCheckUpdates={() => window.electronAPI?.checkForUpdates()}
-                onInstallUpdate={() => window.electronAPI?.installUpdate()}
-                onNotify={showToast}
-              />
-            )}
+                {activeTab === 'red' && (
+                  <LanSettingsView
+                    isElectron={isElectron}
+                    config={lanConfig}
+                    networkInfo={networkInfo}
+                    connectionStatus={connectionStatus}
+                    clientsCount={clientsCount}
+                    pendingQueueCount={pendingQueueCount}
+                    isSyncingQueue={isSyncingQueue}
+                    userName={userName}
+                    updateStatus={updateStatus}
+                    onUserNameChange={handleUserNameFromSettings}
+                    onSaveLanConfig={handleSaveLanConfig}
+                    onManualSync={() => {
+                      if (lanBaseUrl) syncPendingQueue(lanBaseUrl, true);
+                    }}
+                    onCheckUpdates={() => window.electronAPI?.checkForUpdates()}
+                    onInstallUpdate={() => window.electronAPI?.installUpdate()}
+                    onNotify={showToast}
+                  />
+                )}
+              </motion.div>
+            </AnimatePresence>
           </div>
         </main>
 
@@ -1008,17 +1190,26 @@ export function App() {
         />
 
         {/* Toast Notification */}
-        {toast && (
-          <div className="pointer-events-none fixed bottom-20 left-1/2 z-50 w-[90%] max-w-sm -translate-x-1/2 md:bottom-6">
-            <div
-              className={`rounded-2xl px-4 py-3 text-center text-xs font-bold text-white shadow-lg ${
-                toast.variant === 'error' ? 'bg-rose-600' : 'bg-slate-900'
-              }`}
+        <AnimatePresence>
+          {toast && (
+            <motion.div
+              key={toast.message}
+              initial={{ opacity: 0, y: 16, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 12, scale: 0.96 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+              className="pointer-events-none fixed bottom-20 left-1/2 z-50 w-[90%] max-w-sm -translate-x-1/2 md:bottom-6"
             >
-              {toast.message}
-            </div>
-          </div>
-        )}
+              <div
+                className={`rounded-2xl px-4 py-3 text-center text-xs font-bold text-white shadow-lg ${
+                  toast.variant === 'error' ? 'bg-rose-600' : 'bg-slate-900'
+                }`}
+              >
+                {toast.message}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     </div>
   );

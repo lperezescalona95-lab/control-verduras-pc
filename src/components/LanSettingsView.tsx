@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   DownloadCloud,
   Laptop,
@@ -20,10 +21,13 @@ interface LanSettingsViewProps {
   networkInfo: NetworkInfo | null;
   connectionStatus: LanConnectionStatus;
   clientsCount: number;
+  pendingQueueCount: number;
+  isSyncingQueue: boolean;
   userName: string;
   updateStatus: UpdateStatus;
   onUserNameChange: (name: string) => void;
   onSaveLanConfig: (next: LanConfig) => Promise<void>;
+  onManualSync: () => void;
   onCheckUpdates: () => void;
   onInstallUpdate: () => void;
   onNotify: (msg: string, variant?: 'success' | 'error') => void;
@@ -35,10 +39,13 @@ export const LanSettingsView: React.FC<LanSettingsViewProps> = ({
   networkInfo,
   connectionStatus,
   clientsCount,
+  pendingQueueCount,
+  isSyncingQueue,
   userName,
   updateStatus,
   onUserNameChange,
   onSaveLanConfig,
+  onManualSync,
   onCheckUpdates,
   onInstallUpdate,
   onNotify,
@@ -47,6 +54,9 @@ export const LanSettingsView: React.FC<LanSettingsViewProps> = ({
   const [role, setRole] = useState<LanRole>(config?.role ?? 'host');
   const [hostIp, setHostIp] = useState(config?.hostIp ?? '');
   const [port, setPort] = useState(String(config?.port ?? 4789));
+  const [minimizeToTray, setMinimizeToTray] = useState<boolean>(
+    config?.minimizeToTray !== false
+  );
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [copiedIp, setCopiedIp] = useState<string | null>(null);
@@ -61,6 +71,7 @@ export const LanSettingsView: React.FC<LanSettingsViewProps> = ({
     setRole(config.role);
     setHostIp(config.hostIp);
     setPort(String(config.port || 4789));
+    setMinimizeToTray(config.minimizeToTray !== false);
   }, [config]);
 
   const handleCopy = async (text: string) => {
@@ -116,6 +127,7 @@ export const LanSettingsView: React.FC<LanSettingsViewProps> = ({
         port: Number(port) || 4789,
         userName: cleanUser,
         configured: true,
+        minimizeToTray,
       });
       onNotify('Configuración de red LAN aplicada.');
     } catch {
@@ -179,6 +191,39 @@ export const LanSettingsView: React.FC<LanSettingsViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Offline Queue Banner (when client has pending mutations) */}
+      {pendingQueueCount > 0 && (
+        <div className="glass-card glass-tint-purple flex flex-wrap items-center justify-between gap-3 rounded-2xl border-purple-200 p-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-100 text-purple-700">
+              <Clock className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-slate-900">
+                {pendingQueueCount}{' '}
+                {pendingQueueCount === 1
+                  ? 'cambio pendiente por sincronizar'
+                  : 'cambios pendientes por sincronizar'}
+              </p>
+              <p className="text-xs text-slate-500">
+                Se guardaron localmente y se enviarán automáticamente apenas responda la PC
+                Principal.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={isSyncingQueue}
+            onClick={onManualSync}
+            className="flex items-center gap-1.5 rounded-xl bg-purple-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-purple-700 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isSyncingQueue ? 'animate-spin' : ''}`} />
+            {isSyncingQueue ? 'Sincronizando...' : 'Sincronizar ahora'}
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         {/* User name card */}
@@ -360,6 +405,24 @@ export const LanSettingsView: React.FC<LanSettingsViewProps> = ({
               <p className="mt-2 text-[11px] text-emerald-800">
                 También pueden abrir <strong>http://{networkInfo?.ips?.[0] || 'IP-PC-PRINCIPAL'}:{port || '4789'}</strong> en cualquier navegador o tablet del mismo Wi-Fi.
               </p>
+
+              <label className="mt-3.5 flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-emerald-200/80 bg-white/80 px-3.5 py-2.5">
+                <div>
+                  <p className="text-xs font-bold text-slate-800">
+                    Minimizar a la bandeja del reloj al cerrar (mantener servidor LAN activo)
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Al tocar la X, el programa sigue activo junto al reloj para no desconectar a las
+                    demás PCs.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={minimizeToTray}
+                  onChange={(e) => setMinimizeToTray(e.target.checked)}
+                  className="h-4 w-4 accent-emerald-600"
+                />
+              </label>
             </div>
           ) : (
             <div className="space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/60 p-4">

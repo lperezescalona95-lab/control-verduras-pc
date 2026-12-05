@@ -76,6 +76,16 @@ export async function testLanConnection(
   }
 }
 
+export class LanApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'LanApiError';
+    this.status = status;
+  }
+}
+
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
@@ -89,7 +99,7 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
     } catch {
       // ignore
     }
-    throw new Error(msg);
+    throw new LanApiError(msg, res.status);
   }
   return res.json();
 }

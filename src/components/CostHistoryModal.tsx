@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { Calendar, DollarSign, History, Plus, Trash2, X } from 'lucide-react';
 import type { CostRecord, Product, Supplier } from '../types';
 import { formatCost, formatDateDisplay, getTodayISO } from '../utils/storage';
@@ -30,12 +31,11 @@ export const CostHistoryModal: React.FC<CostHistoryModalProps> = ({
   const [supplier, setSupplier] = useState<'' | Supplier>('');
   const [error, setError] = useState('');
 
-  if (!isOpen || !product) return null;
-
   const latest = history[0];
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!product) return;
     const parsed = parseFloat(costStr.replace(',', '.'));
     if (Number.isNaN(parsed) || parsed <= 0) {
       setError('Ingresa un costo válido mayor a 0.');
@@ -52,14 +52,26 @@ export const CostHistoryModal: React.FC<CostHistoryModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/55 backdrop-blur-xs sm:items-center sm:p-4"
-      onClick={onClose}
-    >
-      <div
-        className="glass-card flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl p-5 shadow-2xl sm:rounded-3xl"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <AnimatePresence>
+      {isOpen && product && (
+        <motion.div
+          key="cost-modal-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18 }}
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/55 backdrop-blur-xs sm:items-center sm:p-4"
+          onClick={onClose}
+        >
+          <motion.div
+            key="cost-modal-panel"
+            initial={{ opacity: 0, scale: 0.96, y: 14 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 12 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+            className="glass-card flex max-h-[85dvh] w-full max-w-md flex-col rounded-t-3xl p-5 shadow-2xl sm:rounded-3xl"
+            onClick={(e) => e.stopPropagation()}
+          >
         {/* Header */}
         <div className="mb-4 flex items-start justify-between gap-3">
           <div>
@@ -203,7 +215,9 @@ export const CostHistoryModal: React.FC<CostHistoryModalProps> = ({
             </div>
           )}
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { motion } from 'framer-motion';
 import {
   ArrowDownCircle,
   ArrowUpCircle,
@@ -45,6 +46,25 @@ interface ChartPoint {
 }
 
 const SHORT_DAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+
+const staggerContainer = {
+  hidden: { opacity: 0 },
+  show: {
+    opacity: 1,
+    transition: {
+      staggerChildren: 0.05,
+    },
+  },
+};
+
+const staggerItem = {
+  hidden: { opacity: 0, y: 10 },
+  show: {
+    opacity: 1,
+    y: 0,
+    transition: { duration: 0.28, ease: [0.22, 1, 0.36, 1] as const },
+  },
+};
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   movements,
@@ -110,11 +130,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   );
 
   return (
-    <div className="space-y-5 pb-4">
+    <motion.div
+      variants={staggerContainer}
+      initial="hidden"
+      animate="show"
+      className="space-y-5 pb-4"
+    >
       {/* Top Row: 4 Frosted Glass KPI Cards */}
       <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
         {/* KPI 1: Recepción Hoy */}
-        <div className="glass-card glass-tint-emerald rounded-3xl p-4 transition hover:border-emerald-300/60">
+        <motion.div
+          variants={staggerItem}
+          whileHover={{ y: -2 }}
+          className="glass-card glass-tint-emerald rounded-3xl p-4 transition-colors hover:border-emerald-300/60"
+        >
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-500">Recepción Hoy</span>
             <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
@@ -125,10 +154,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {formatQuantity(todayRecepcionTotal)}{' '}
             <span className="text-sm font-bold text-slate-500">Kg/Und</span>
           </p>
-        </div>
+        </motion.div>
 
         {/* KPI 2: Merma Hoy (Soft Purple) */}
-        <div className="glass-card glass-tint-purple rounded-3xl p-4 transition hover:border-purple-300/60">
+        <motion.div
+          variants={staggerItem}
+          whileHover={{ y: -2 }}
+          className="glass-card glass-tint-purple rounded-3xl p-4 transition-colors hover:border-purple-300/60"
+        >
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-500">Merma Hoy</span>
             <span className="rounded-full bg-purple-50 px-2 py-0.5 text-[11px] font-bold text-purple-700">
@@ -139,10 +172,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {formatQuantity(todayMermaTotal)}{' '}
             <span className="text-sm font-bold text-slate-500">Kg/Und</span>
           </p>
-        </div>
+        </motion.div>
 
         {/* KPI 3: Cargas Semana */}
-        <div className="glass-card glass-tint-emerald rounded-3xl p-4">
+        <motion.div
+          variants={staggerItem}
+          whileHover={{ y: -2 }}
+          className="glass-card glass-tint-emerald rounded-3xl p-4"
+        >
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-500">Movimientos (7 días)</span>
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
@@ -152,10 +189,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <p className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
             {weekMovements.length}
           </p>
-        </div>
+        </motion.div>
 
         {/* KPI 4: Catálogo Activo */}
-        <div className="glass-card glass-tint-purple rounded-3xl p-4">
+        <motion.div
+          variants={staggerItem}
+          whileHover={{ y: -2 }}
+          className="glass-card glass-tint-purple rounded-3xl p-4"
+        >
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-500">Catálogo Activo</span>
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-purple-50 text-purple-700">
@@ -165,11 +206,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <p className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
             {productCount}
           </p>
-        </div>
+        </motion.div>
       </div>
 
       {/* Middle Row: 7-Day Interactive Recharts Chart */}
-      <div className="glass-card rounded-3xl p-5">
+      <motion.div variants={staggerItem} className="glass-card rounded-3xl p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-extrabold text-slate-900">
@@ -274,17 +315,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </AreaChart>
           </ResponsiveContainer>
         </div>
-      </div>
+      </motion.div>
 
       {/* Bottom Row: Quick Actions + Recent Movements */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <motion.div variants={staggerItem} className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Left: Action cards & shortcuts */}
         <div className="space-y-3 lg:col-span-5">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1">
-            <button
+            <motion.button
               type="button"
+              whileHover={{ y: -2 }}
+              whileTap={{ scale: 0.99 }}
               onClick={() => onNavigate('merma')}
-              className="glass-card glass-tint-purple group flex items-center justify-between rounded-3xl p-4 text-left transition hover:border-purple-300/70 active:scale-[0.99]"
+              className="glass-card glass-tint-purple group flex items-center justify-between rounded-3xl p-4 text-left transition-colors hover:border-purple-300/70"
             >
               <div className="flex items-center gap-3.5">
                 <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-purple-100 text-purple-700 transition group-hover:bg-purple-600 group-hover:text-white">
@@ -296,12 +339,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </div>
               </div>
               <ChevronRight className="h-5 w-5 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-purple-600" />
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileHover={{ y: -2 }}
+              whileTap={{ scale: 0.99 }}
               onClick={() => onNavigate('recepcion')}
-              className="glass-card glass-tint-emerald group flex items-center justify-between rounded-3xl p-4 text-left transition hover:border-emerald-300/70 active:scale-[0.99]"
+              className="glass-card glass-tint-emerald group flex items-center justify-between rounded-3xl p-4 text-left transition-colors hover:border-emerald-300/70"
             >
               <div className="flex items-center gap-3.5">
                 <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700 transition group-hover:bg-emerald-600 group-hover:text-white">
@@ -313,33 +358,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </div>
               </div>
               <ChevronRight className="h-5 w-5 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-emerald-600" />
-            </button>
+            </motion.button>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <button
+            <motion.button
               type="button"
+              whileHover={{ y: -2 }}
+              whileTap={{ scale: 0.99 }}
               onClick={() => onNavigate('excel')}
-              className="glass-card flex flex-col items-start rounded-2xl p-3.5 text-left transition hover:border-emerald-300/70 active:scale-[0.99]"
+              className="glass-card flex flex-col items-start rounded-2xl p-3.5 text-left transition-colors hover:border-emerald-300/70"
             >
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
                 <FileSpreadsheet className="h-5 w-5" />
               </div>
               <span className="mt-2 text-sm font-bold text-slate-900">Exportar Excel</span>
               <span className="text-[11px] text-slate-500">Con fórmulas listas</span>
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileHover={{ y: -2 }}
+              whileTap={{ scale: 0.99 }}
               onClick={() => onNavigate('catalogo')}
-              className="glass-card flex flex-col items-start rounded-2xl p-3.5 text-left transition hover:border-purple-300/70 active:scale-[0.99]"
+              className="glass-card flex flex-col items-start rounded-2xl p-3.5 text-left transition-colors hover:border-purple-300/70"
             >
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-purple-50 text-purple-700">
                 <ListChecks className="h-5 w-5" />
               </div>
               <span className="mt-2 text-sm font-bold text-slate-900">Lista y Costos</span>
               <span className="text-[11px] text-slate-500">{productCount} productos</span>
-            </button>
+            </motion.button>
           </div>
         </div>
 
@@ -448,7 +497,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           )}
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 };

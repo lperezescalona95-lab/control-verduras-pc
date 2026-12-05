@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { CheckCircle2, Laptop, Network, Server, User, Wifi } from 'lucide-react';
 import type { LanConfig, LanRole, NetworkInfo } from '../types';
 import { testLanConnection } from '../utils/lanClient';
@@ -24,8 +25,6 @@ export const LanSetupModal: React.FC<LanSetupModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [error, setError] = useState('');
-
-  if (!isOpen) return null;
 
   const handleTest = async () => {
     setTesting(true);
@@ -68,6 +67,7 @@ export const LanSetupModal: React.FC<LanSetupModalProps> = ({
         port: parsedPort,
         userName: cleanUser,
         configured: true,
+        minimizeToTray: true,
       });
     } catch {
       setError('No se pudo guardar la configuración.');
@@ -77,8 +77,24 @@ export const LanSetupModal: React.FC<LanSetupModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs">
-      <div className="glass-card w-full max-w-lg rounded-3xl p-6 shadow-2xl">
+    <AnimatePresence>
+      {isOpen && (
+        <motion.div
+          key="setup-modal-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18 }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
+        >
+          <motion.div
+            key="setup-modal-panel"
+            initial={{ opacity: 0, scale: 0.96, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 10 }}
+            transition={{ type: 'spring', stiffness: 400, damping: 32 }}
+            className="glass-card w-full max-w-lg rounded-3xl p-6 shadow-2xl"
+          >
         <div className="mb-5 flex items-center gap-3">
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-700 text-white shadow-sm">
             <Network className="h-6 w-6" />
@@ -244,7 +260,9 @@ export const LanSetupModal: React.FC<LanSetupModalProps> = ({
             {saving ? 'Guardando...' : 'Guardar y Entrar'}
           </button>
         </form>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { Calendar, Check, DollarSign, FileText, History, X } from 'lucide-react';
 import type { CostRecord, Movement, MovementType, Product, Supplier, UnitType } from '../types';
 import { UNIT_OPTIONS } from '../data/venezuelaProducts';
@@ -84,8 +85,7 @@ export const EntryModal: React.FC<EntryModalProps> = ({
     return () => clearTimeout(timer);
   }, [isOpen, product, defaultDate, editingMovement]);
 
-  if (!isOpen || !product) return null;
-
+  const effectiveProduct = product;
   const accentBg = isMerma
     ? 'bg-purple-600 hover:bg-purple-700'
     : isTimote
@@ -113,6 +113,7 @@ export const EntryModal: React.FC<EntryModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!product) return;
     const parsedQty = parseFloat(quantityStr.replace(',', '.'));
     if (Number.isNaN(parsedQty) || parsedQty <= 0) {
       setError(
@@ -163,14 +164,26 @@ export const EntryModal: React.FC<EntryModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/55 backdrop-blur-xs sm:items-center sm:p-4"
-      onClick={onClose}
-    >
-      <div
-        className="glass-card max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-3xl p-5 shadow-2xl sm:rounded-3xl"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <AnimatePresence>
+      {isOpen && effectiveProduct && (
+        <motion.div
+          key="entry-modal-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18 }}
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/55 backdrop-blur-xs sm:items-center sm:p-4"
+          onClick={onClose}
+        >
+          <motion.div
+            key="entry-modal-panel"
+            initial={{ opacity: 0, scale: 0.96, y: 14 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 12 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+            className="glass-card max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-3xl p-5 shadow-2xl sm:rounded-3xl"
+            onClick={(e) => e.stopPropagation()}
+          >
         {/* Header */}
         <div className="mb-3 flex items-start justify-between gap-3">
           <div>
@@ -185,8 +198,8 @@ export const EntryModal: React.FC<EntryModalProps> = ({
                   ? 'Cargar Merma'
                   : `Recepción · ${isTimote ? 'Timote' : 'Valencia'}`}
             </span>
-            <h2 className="mt-1.5 text-xl font-bold text-slate-900">{product.name}</h2>
-            <p className="text-xs text-slate-500">{product.category}</p>
+            <h2 className="mt-1.5 text-xl font-bold text-slate-900">{effectiveProduct.name}</h2>
+            <p className="text-xs text-slate-500">{effectiveProduct.category}</p>
           </div>
           <button
             type="button"
@@ -219,7 +232,7 @@ export const EntryModal: React.FC<EntryModalProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => onOpenCostHistory(product)}
+              onClick={() => onOpenCostHistory(effectiveProduct)}
               className="flex shrink-0 items-center gap-1 rounded-xl border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-bold text-amber-800 transition hover:bg-amber-100"
             >
               <History className="h-3.5 w-3.5" />
@@ -427,7 +440,9 @@ export const EntryModal: React.FC<EntryModalProps> = ({
                 : `Guardar Recepción (${isTimote ? 'Timote' : 'Valencia'})`}
           </button>
         </form>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

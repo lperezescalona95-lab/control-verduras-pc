@@ -54,6 +54,7 @@ export interface LanConfig {
   port: number;
   userName: string;
   configured: boolean;
+  minimizeToTray?: boolean;
 }
 
 export interface NetworkInfo {
@@ -76,3 +77,56 @@ export interface LanAppState {
   costHistory: CostRecord[];
   updatedAt?: string;
 }
+
+export type OfflineQueueAction =
+  | {
+      id: string;
+      op: 'add-movement';
+      movement: Movement;
+      costRecord?: CostRecord;
+      createdAt: string;
+    }
+  | {
+      id: string;
+      op: 'update-movement';
+      movementId: string;
+      patch: {
+        quantity: number;
+        billedQuantity?: number;
+        cost?: number;
+        unit: UnitType;
+        date: string;
+        note?: string;
+      };
+      createdAt: string;
+    }
+  | {
+      id: string;
+      op: 'delete-movement';
+      movementId: string;
+      createdAt: string;
+    }
+  | {
+      id: string;
+      op: 'add-cost';
+      costRecord: CostRecord;
+      createdAt: string;
+    }
+  | {
+      id: string;
+      op: 'delete-cost';
+      costId: string;
+      createdAt: string;
+    }
+  | {
+      id: string;
+      op: 'add-product';
+      product: Product;
+      createdAt: string;
+    }
+  | {
+      id: string;
+      op: 'delete-product';
+      productId: string;
+      createdAt: string;
+    };
