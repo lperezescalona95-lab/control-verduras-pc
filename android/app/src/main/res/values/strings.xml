@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Control Verduras</string>
+    <string name="title_activity_main">Control Verduras</string>
+    <string name="package_name">com.mercado.controlverduras</string>
+    <string name="custom_url_scheme">com.mercado.controlverduras</string>
+</resources>

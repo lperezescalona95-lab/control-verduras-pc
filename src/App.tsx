@@ -1,0 +1,991 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowDownCircle,
+  ArrowUpCircle,
+  Clock,
+  DownloadCloud,
+  FileSpreadsheet,
+  Home,
+  Leaf,
+  ListChecks,
+  Moon,
+  Network,
+  Sun,
+  User,
+} from 'lucide-react';
+import type {
+  CostRecord,
+  LanAppState,
+  LanConfig,
+  Movement,
+  MovementType,
+  NetworkInfo,
+  Product,
+  Supplier,
+  TabId,
+  UnitType,
+  UpdateStatus,
+} from './types';
+import { INITIAL_VENEZUELA_PRODUCTS } from './data/venezuelaProducts';
+import {
+  formatCost,
+  generateId,
+  getLatestCost,
+  getProductCostHistory,
+  getTodayISO,
+  loadCostHistory,
+  loadMovements,
+  loadProducts,
+  saveCostHistory,
+  saveMovements,
+  saveProducts,
+} from './utils/storage';
+import {
+  apiAddCost,
+  apiAddMovement,
+  apiAddProduct,
+  apiDeleteCost,
+  apiDeleteMovement,
+  apiDeleteProduct,
+  apiResetProducts,
+  apiRestoreBackup,
+  apiSeedProducts,
+  apiUpdateMovement,
+  buildLanBaseUrl,
+  connectLanWebSocket,
+  detectWebLanOrigin,
+  fetchLanState,
+  type LanConnectionStatus,
+} from './utils/lanClient';
+import { DashboardView } from './components/DashboardView';
+import { MovementEntryView } from './components/MovementEntryView';
+import { ExportView } from './components/ExportView';
+import { CatalogView } from './components/CatalogView';
+import { HistoryView } from './components/HistoryView';
+import { LanSettingsView } from './components/LanSettingsView';
+import { LanSetupModal } from './components/LanSetupModal';
+import { EntryModal } from './components/EntryModal';
+import { CostHistoryModal } from './components/CostHistoryModal';
+
+const LOCAL_USER_KEY = 'control_verduras_user_v1';
+
+export function App() {
+  const isElectron = Boolean(typeof window !== 'undefined' && window.electronAPI?.isElectron);
+
+  const [activeTab, setActiveTab] = useState<TabId>('inicio');
+  const [products, setProducts] = useState<Product[]>(() => loadProducts());
+  const [movements, setMovements] = useState<Movement[]>(() => loadMovements());
+  const [costHistory, setCostHistory] = useState<CostRecord[]>(() => loadCostHistory());
+
+  const [mermaDate, setMermaDate] = useState<string>(() => getTodayISO());
+  const [recepcionDate, setRecepcionDate] = useState<string>(() => getTodayISO());
+  const [recepcionSupplier, setRecepcionSupplier] = useState<Supplier>('valencia');
+
+  // Theme
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('control_verduras_theme_v1') === 'dark';
+    } catch {
+      return false;
+    }
+  });
+
+  // LAN / Desktop state
+  const [lanConfig, setLanConfig] = useState<LanConfig | null>(null);
+  const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
+  const [lanBaseUrl, setLanBaseUrl] = useState<string | null>(null);
+  const [connectionStatus, setConnectionStatus] = useState<LanConnectionStatus>('local');
+  const [clientsCount, setClientsCount] = useState<number>(1);
+  const [showSetupModal, setShowSetupModal] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ status: 'idle' });
+  const [userName, setUserName] = useState<string>(() => {
+    try {
+      return localStorage.getItem(LOCAL_USER_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+
+  // Entry Modal state
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalType, setModalType] = useState<MovementType>('merma');
+  const [modalProduct, setModalProduct] = useState<Product | null>(null);
+  const [editingMovement, setEditingMovement] = useState<Movement | null>(null);
+
+  // Cost History Modal state
+  const [costModalProduct, setCostModalProduct] = useState<Product | null>(null);
+
+  // Toast notification
+  const [toast, setToast] = useState<{ message: string; variant: 'success' | 'error' } | null>(
+    null
+  );
+
+  const showToast = useCallback((message: string, variant: 'success' | 'error' = 'success') => {
+    setToast({ message, variant });
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (darkMode) {
+      root.classList.add('dark');
+      localStorage.setItem('control_verduras_theme_v1', 'dark');
+    } else {
+      root.classList.remove('dark');
+      localStorage.setItem('control_verduras_theme_v1', 'light');
+    }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', darkMode ? '#0f172a' : '#15803d');
+    }
+  }, [darkMode]);
+
+  // Persist localStorage only when running in standalone local mode
+  useEffect(() => {
+    if (!lanBaseUrl) saveProducts(products);
+  }, [products, lanBaseUrl]);
+
+  useEffect(() => {
+    if (!lanBaseUrl) saveMovements(movements);
+  }, [movements, lanBaseUrl]);
+
+  useEffect(() => {
+    if (!lanBaseUrl) saveCostHistory(costHistory);
+  }, [costHistory, lanBaseUrl]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 2800);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const applyLanState = useCallback((state: LanAppState) => {
+    if (Array.isArray(state.products)) setProducts(state.products);
+    if (Array.isArray(state.movements)) setMovements(state.movements);
+    if (Array.isArray(state.costHistory)) setCostHistory(state.costHistory);
+  }, []);
+
+  // Initialize Electron config / Web LAN origin detection
+  useEffect(() => {
+    let cleanupUpdate: (() => void) | undefined;
+
+    async function init() {
+      if (window.electronAPI?.isElectron) {
+        try {
+          const [cfg, net] = await Promise.all([
+            window.electronAPI.getConfig(),
+            window.electronAPI.getNetworkInfo(),
+          ]);
+          setLanConfig(cfg);
+          setNetworkInfo(net);
+          if (cfg.userName) {
+            setUserName(cfg.userName);
+            localStorage.setItem(LOCAL_USER_KEY, cfg.userName);
+          }
+          if (!cfg.configured) {
+            setShowSetupModal(true);
+          } else {
+            setLanBaseUrl(buildLanBaseUrl(cfg));
+          }
+        } catch (err) {
+          console.error('Error initializing Electron LAN config:', err);
+        }
+
+        cleanupUpdate = window.electronAPI.onUpdateStatus((status) => {
+          setUpdateStatus(status);
+        });
+      } else {
+        const webLan = await detectWebLanOrigin();
+        if (webLan) {
+          setLanBaseUrl(webLan.baseUrl);
+          if (!localStorage.getItem(LOCAL_USER_KEY)) {
+            const promptName = window.prompt(
+              'Conectado en red LAN. Escribe tu nombre para el historial:',
+              'Web LAN'
+            );
+            const clean = (promptName || 'Web LAN').trim();
+            setUserName(clean);
+            localStorage.setItem(LOCAL_USER_KEY, clean);
+          }
+        }
+      }
+    }
+
+    init();
+    return () => {
+      cleanupUpdate?.();
+    };
+  }, []);
+
+  // Connect to LAN HTTP + WebSocket when lanBaseUrl is active
+  useEffect(() => {
+    if (!lanBaseUrl) {
+      setConnectionStatus('local');
+      return;
+    }
+
+    let cancelled = false;
+
+    fetchLanState(lanBaseUrl)
+      .then(async (state) => {
+        if (cancelled) return;
+        if (!state.products || state.products.length === 0) {
+          const seeded = await apiSeedProducts(lanBaseUrl, INITIAL_VENEZUELA_PRODUCTS);
+          if (!cancelled) applyLanState(seeded);
+        } else {
+          applyLanState(state);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setConnectionStatus('reconnecting');
+        }
+      });
+
+    const disconnect = connectLanWebSocket(lanBaseUrl, {
+      onState: (state) => {
+        if (!cancelled) applyLanState(state);
+      },
+      onStatusChange: (status) => {
+        if (!cancelled) setConnectionStatus(status);
+      },
+      onClientsCount: (count) => {
+        if (!cancelled) setClientsCount(count);
+      },
+    });
+
+    return () => {
+      cancelled = true;
+      disconnect();
+    };
+  }, [lanBaseUrl, applyLanState]);
+
+  const handleSaveLanConfig = async (nextConfig: LanConfig) => {
+    setUserName(nextConfig.userName);
+    localStorage.setItem(LOCAL_USER_KEY, nextConfig.userName);
+
+    if (window.electronAPI?.isElectron) {
+      const res = await window.electronAPI.saveConfig(nextConfig);
+      setLanConfig(res.config);
+      setNetworkInfo(res.networkInfo);
+      setLanBaseUrl(buildLanBaseUrl(res.config));
+      setShowSetupModal(false);
+    } else {
+      setLanConfig(nextConfig);
+      setShowSetupModal(false);
+    }
+  };
+
+  const handleQuickChangeUserName = () => {
+    const next = window.prompt('Nombre del usuario o estación actual:', userName || 'Luis');
+    if (next === null) return;
+    const clean = next.trim();
+    if (!clean) return;
+    setUserName(clean);
+    localStorage.setItem(LOCAL_USER_KEY, clean);
+    if (window.electronAPI?.isElectron && lanConfig) {
+      window.electronAPI.saveConfig({ ...lanConfig, userName: clean }).then((res) => {
+        setLanConfig(res.config);
+      });
+    }
+    showToast(`Usuario actual: ${clean}`);
+  };
+
+  const handleUserNameFromSettings = (clean: string) => {
+    setUserName(clean);
+    localStorage.setItem(LOCAL_USER_KEY, clean);
+    if (window.electronAPI?.isElectron && lanConfig) {
+      window.electronAPI.saveConfig({ ...lanConfig, userName: clean }).then((res) => {
+        setLanConfig(res.config);
+      });
+    }
+  };
+
+  const handleOpenNewEntry = (type: MovementType, product: Product) => {
+    setEditingMovement(null);
+    setModalType(type);
+    setModalProduct(product);
+    setModalOpen(true);
+  };
+
+  const handleEditMovement = (m: Movement) => {
+    const matchedProduct: Product = products.find((p) => p.id === m.productId) ?? {
+      id: m.productId,
+      name: m.productName,
+      category: m.category,
+      defaultUnit: m.unit,
+    };
+    setEditingMovement(m);
+    setModalType(m.type);
+    setModalProduct(matchedProduct);
+    setModalOpen(true);
+  };
+
+  const handleAddCostRecord = async (payload: {
+    productId: string;
+    cost: number;
+    date: string;
+    supplier?: Supplier;
+  }) => {
+    const record: CostRecord = {
+      id: generateId(),
+      productId: payload.productId,
+      cost: payload.cost,
+      date: payload.date,
+      supplier: payload.supplier,
+      createdBy: userName.trim() || undefined,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (lanBaseUrl) {
+      try {
+        const nextState = await apiAddCost(lanBaseUrl, record);
+        applyLanState(nextState);
+        showToast(`Costo guardado: ${formatCost(payload.cost)}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Error de red LAN.', 'error');
+      }
+      return;
+    }
+
+    setCostHistory((prev) => [record, ...prev]);
+    showToast(`Costo guardado: ${formatCost(payload.cost)}`);
+  };
+
+  const handleDeleteCostRecord = async (costId: string) => {
+    if (!window.confirm('¿Eliminar este registro de costo?')) return;
+
+    if (lanBaseUrl) {
+      try {
+        const nextState = await apiDeleteCost(lanBaseUrl, costId);
+        applyLanState(nextState);
+        showToast('Costo eliminado.');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Error de red LAN.', 'error');
+      }
+      return;
+    }
+
+    setCostHistory((prev) => prev.filter((c) => c.id !== costId));
+    showToast('Costo eliminado.');
+  };
+
+  const handleSaveEntry = async (payload: {
+    id?: string;
+    type: MovementType;
+    supplier?: Supplier;
+    product: Product;
+    quantity: number;
+    billedQuantity?: number;
+    cost?: number;
+    unit: UnitType;
+    date: string;
+    note: string;
+  }) => {
+    const activeUser = userName.trim() || undefined;
+
+    if (payload.id) {
+      if (lanBaseUrl) {
+        try {
+          const nextState = await apiUpdateMovement(lanBaseUrl, payload.id, {
+            quantity: payload.quantity,
+            billedQuantity: payload.billedQuantity,
+            cost: payload.cost,
+            unit: payload.unit,
+            date: payload.date,
+            note: payload.note || undefined,
+          });
+          applyLanState(nextState);
+          showToast('Registro actualizado en red LAN.');
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Error al actualizar en LAN.', 'error');
+          return;
+        }
+      } else {
+        setMovements((prev) =>
+          prev.map((m) =>
+            m.id === payload.id
+              ? {
+                  ...m,
+                  quantity: payload.quantity,
+                  billedQuantity: payload.billedQuantity,
+                  cost: payload.cost,
+                  unit: payload.unit,
+                  date: payload.date,
+                  note: payload.note || undefined,
+                }
+              : m
+          )
+        );
+        showToast('Registro actualizado correctamente.');
+      }
+    } else {
+      const nowIso = new Date().toISOString();
+      const newMovement: Movement = {
+        id: generateId(),
+        type: payload.type,
+        supplier: payload.supplier,
+        productId: payload.product.id,
+        productName: payload.product.name,
+        category: payload.product.category,
+        quantity: payload.quantity,
+        billedQuantity: payload.billedQuantity,
+        cost: payload.cost,
+        unit: payload.unit,
+        date: payload.date,
+        note: payload.note || undefined,
+        createdBy: activeUser,
+        createdAt: nowIso,
+      };
+
+      const newCostRecord: CostRecord | undefined =
+        payload.type === 'recepcion' && payload.cost !== undefined
+          ? {
+              id: generateId(),
+              productId: payload.product.id,
+              cost: payload.cost,
+              date: payload.date,
+              supplier: payload.supplier,
+              createdBy: activeUser,
+              createdAt: nowIso,
+            }
+          : undefined;
+
+      if (lanBaseUrl) {
+        try {
+          const nextState = await apiAddMovement(lanBaseUrl, newMovement, newCostRecord);
+          applyLanState(nextState);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Error al guardar en LAN.', 'error');
+          return;
+        }
+      } else {
+        setMovements((prev) => [newMovement, ...prev]);
+        if (newCostRecord) {
+          setCostHistory((prev) => [newCostRecord, ...prev]);
+        }
+      }
+
+      if (payload.type === 'merma') {
+        showToast(`Merma guardada: ${payload.product.name} (${payload.quantity} ${payload.unit})`);
+      } else if (payload.supplier === 'timote') {
+        showToast(
+          `Timote guardado: ${payload.product.name} (R:${payload.quantity} / P:${payload.billedQuantity})`
+        );
+      } else {
+        showToast(
+          `Valencia guardado: ${payload.product.name} (${payload.quantity} ${payload.unit})`
+        );
+      }
+    }
+
+    setModalOpen(false);
+    setEditingMovement(null);
+  };
+
+  const handleDeleteMovement = async (id: string) => {
+    if (!window.confirm('¿Eliminar este registro?')) return;
+
+    if (lanBaseUrl) {
+      try {
+        const nextState = await apiDeleteMovement(lanBaseUrl, id);
+        applyLanState(nextState);
+        showToast('Registro eliminado.');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Error al eliminar en LAN.', 'error');
+      }
+      return;
+    }
+
+    setMovements((prev) => prev.filter((m) => m.id !== id));
+    showToast('Registro eliminado.');
+  };
+
+  const handleAddProduct = async (product: Product) => {
+    if (lanBaseUrl) {
+      try {
+        const nextState = await apiAddProduct(lanBaseUrl, product);
+        applyLanState(nextState);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Error al agregar producto.', 'error');
+      }
+      return;
+    }
+    setProducts((prev) => [...prev, product]);
+  };
+
+  const handleDeleteProduct = async (id: string) => {
+    if (lanBaseUrl) {
+      try {
+        const nextState = await apiDeleteProduct(lanBaseUrl, id);
+        applyLanState(nextState);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Error al eliminar producto.', 'error');
+      }
+      return;
+    }
+    setProducts((prev) => prev.filter((p) => p.id !== id));
+  };
+
+  const handleResetCatalog = async () => {
+    if (lanBaseUrl) {
+      try {
+        const nextState = await apiResetProducts(lanBaseUrl, INITIAL_VENEZUELA_PRODUCTS);
+        applyLanState(nextState);
+        showToast('Lista base restaurada.');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Error al restaurar catálogo.', 'error');
+      }
+      return;
+    }
+    setProducts(INITIAL_VENEZUELA_PRODUCTS);
+    showToast('Lista base restaurada.');
+  };
+
+  const handleRestoreBackup = async (data: {
+    products: Product[];
+    movements: Movement[];
+    costHistory?: CostRecord[];
+  }) => {
+    if (lanBaseUrl) {
+      try {
+        const nextState = await apiRestoreBackup(lanBaseUrl, {
+          products: data.products,
+          movements: data.movements,
+          costHistory: data.costHistory ?? [],
+        });
+        applyLanState(nextState);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Error al restaurar en LAN.', 'error');
+      }
+      return;
+    }
+    setProducts(data.products);
+    setMovements(data.movements);
+    if (data.costHistory) setCostHistory(data.costHistory);
+  };
+
+  const desktopNavItems: {
+    id: TabId;
+    label: string;
+    icon: React.ReactNode;
+    activeClass: string;
+  }[] = useMemo(
+    () => [
+      {
+        id: 'inicio',
+        label: 'Inicio',
+        icon: <Home className="h-5 w-5" />,
+        activeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+      },
+      {
+        id: 'merma',
+        label: 'Cargar Merma',
+        icon: <ArrowDownCircle className="h-5 w-5" />,
+        activeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+      },
+      {
+        id: 'recepcion',
+        label: 'Recepción',
+        icon: <ArrowUpCircle className="h-5 w-5" />,
+        activeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+      },
+      {
+        id: 'excel',
+        label: 'Exportar Excel',
+        icon: <FileSpreadsheet className="h-5 w-5" />,
+        activeClass: 'bg-teal-50 text-teal-800 border-teal-200',
+      },
+      {
+        id: 'historial',
+        label: 'Historial y PDF',
+        icon: <Clock className="h-5 w-5" />,
+        activeClass: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+      },
+      {
+        id: 'catalogo',
+        label: 'Lista y Costos',
+        icon: <ListChecks className="h-5 w-5" />,
+        activeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+      },
+      {
+        id: 'red',
+        label: 'Red LAN',
+        icon: <Network className="h-5 w-5" />,
+        activeClass: 'bg-slate-100 text-slate-900 border-slate-300',
+      },
+    ],
+    []
+  );
+
+  const mobileNavItems: { id: TabId; label: string; icon: React.ReactNode; activeClass: string }[] = [
+    {
+      id: 'inicio',
+      label: 'Inicio',
+      icon: <Home className="h-5 w-5" />,
+      activeClass: 'text-emerald-700',
+    },
+    {
+      id: 'merma',
+      label: 'Merma',
+      icon: <ArrowDownCircle className="h-5 w-5" />,
+      activeClass: 'text-rose-600',
+    },
+    {
+      id: 'recepcion',
+      label: 'Recepción',
+      icon: <ArrowUpCircle className="h-5 w-5" />,
+      activeClass: 'text-emerald-700',
+    },
+    {
+      id: 'excel',
+      label: 'Excel',
+      icon: <FileSpreadsheet className="h-5 w-5" />,
+      activeClass: 'text-teal-700',
+    },
+    {
+      id: 'catalogo',
+      label: 'Lista',
+      icon: <ListChecks className="h-5 w-5" />,
+      activeClass: 'text-amber-700',
+    },
+  ];
+
+  const modalProductCosts = modalProduct
+    ? getProductCostHistory(costHistory, modalProduct.id)
+    : [];
+
+  const lanBadgeText =
+    connectionStatus === 'connected'
+      ? lanConfig?.role === 'host'
+        ? `Servidor LAN${networkInfo?.ips?.[0] ? ` · ${networkInfo.ips[0]}` : ''}`
+        : `LAN Conectado (${clientsCount})`
+      : connectionStatus === 'reconnecting'
+        ? 'Reconectando LAN...'
+        : connectionStatus === 'connecting'
+          ? 'Conectando LAN...'
+          : 'Modo Local';
+
+  const lanBadgeColor =
+    connectionStatus === 'connected'
+      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+      : connectionStatus === 'reconnecting' || connectionStatus === 'connecting'
+        ? 'bg-amber-50 text-amber-800 border-amber-200'
+        : 'bg-slate-100 text-slate-600 border-slate-200';
+
+  return (
+    <div className="flex min-h-dvh bg-slate-50">
+      {/* Desktop Left Sidebar (md and larger) */}
+      <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-200 bg-white md:flex">
+        <div className="flex items-center gap-3 border-b border-slate-200 px-5 py-4">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-700 text-white shadow-xs">
+            <Leaf className="h-5 w-5" />
+          </div>
+          <div>
+            <h1 className="text-base font-extrabold leading-tight text-slate-900">
+              Control Verduras
+            </h1>
+            <p className="text-[11px] font-medium text-slate-500">Timote · Valencia · LAN</p>
+          </div>
+        </div>
+
+        <nav className="flex-1 space-y-1 p-3">
+          {desktopNavItems.map((item) => {
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`flex w-full items-center gap-3 rounded-2xl border px-3.5 py-2.5 text-left text-sm transition ${
+                  active
+                    ? `${item.activeClass} font-bold shadow-2xs`
+                    : 'border-transparent text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-slate-200 p-4 text-xs text-slate-500">
+          <p className="font-semibold text-slate-700">
+            {isElectron ? `Escritorio PC v${networkInfo?.version || '1.0.0'}` : 'Modo Web / Móvil'}
+          </p>
+          <p className="mt-0.5 text-[11px]">
+            {connectionStatus === 'connected'
+              ? `Sincronizado (${clientsCount} activos)`
+              : 'Datos guardados en local'}
+          </p>
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top App Bar */}
+        <header className="safe-top sticky top-0 z-30 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-4 py-3 backdrop-blur-md md:px-6">
+          {/* Mobile Brand (hidden on desktop since sidebar shows it) */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('inicio')}
+            className="flex items-center gap-2.5 text-left md:hidden"
+          >
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-700 text-white shadow-xs">
+              <Leaf className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-extrabold leading-tight text-slate-900">
+                Control Verduras
+              </h1>
+              <p className="text-[11px] font-medium text-slate-500">Timote · Valencia</p>
+            </div>
+          </button>
+
+          {/* Desktop current section title */}
+          <div className="hidden items-center gap-2 md:flex">
+            <span className="text-sm font-bold text-slate-800">
+              {desktopNavItems.find((n) => n.id === activeTab)?.label ?? 'Control Verduras'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Update ready button */}
+            {updateStatus.status === 'downloaded' && (
+              <button
+                type="button"
+                onClick={() => window.electronAPI?.installUpdate()}
+                className="flex items-center gap-1.5 rounded-full bg-indigo-700 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-indigo-800"
+              >
+                <DownloadCloud className="h-3.5 w-3.5" />
+                Actualizar v{updateStatus.version}
+              </button>
+            )}
+
+            {/* LAN status pill */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('red')}
+              className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold transition hover:opacity-90 sm:flex ${lanBadgeColor}`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  connectionStatus === 'connected'
+                    ? 'bg-emerald-500'
+                    : connectionStatus === 'reconnecting'
+                      ? 'bg-amber-500'
+                      : 'bg-slate-400'
+                }`}
+              />
+              {lanBadgeText}
+            </button>
+
+            {/* User switcher pill */}
+            <button
+              type="button"
+              onClick={handleQuickChangeUserName}
+              className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-100"
+              title="Cambiar nombre de usuario / estación"
+            >
+              <User className="h-3.5 w-3.5 text-emerald-700" />
+              <span className="max-w-24 truncate">{userName || 'Usuario'}</span>
+            </button>
+
+            {/* Dark/Light switch */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={darkMode}
+              aria-label={darkMode ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+              onClick={() => setDarkMode((prev) => !prev)}
+              className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-xs font-bold text-slate-700 transition active:scale-95 dark:border-slate-700 dark:bg-slate-800 dark:text-amber-300"
+            >
+              {darkMode ? (
+                <>
+                  <Sun className="h-3.5 w-3.5 text-amber-400" />
+                  <span>Claro</span>
+                </>
+              ) : (
+                <>
+                  <Moon className="h-3.5 w-3.5 text-slate-600" />
+                  <span>Oscuro</span>
+                </>
+              )}
+            </button>
+          </div>
+        </header>
+
+        {/* Main Content Workspace */}
+        <main className="flex-1 overflow-y-auto px-4 pt-5 pb-24 md:px-6 md:pb-8">
+          <div className="mx-auto max-w-6xl">
+            {activeTab === 'inicio' && (
+              <DashboardView
+                movements={movements}
+                productCount={products.length}
+                onNavigate={setActiveTab}
+                onEditMovement={handleEditMovement}
+                onDeleteMovement={handleDeleteMovement}
+              />
+            )}
+
+            {activeTab === 'merma' && (
+              <MovementEntryView
+                type="merma"
+                products={products}
+                movements={movements}
+                costHistory={costHistory}
+                selectedDate={mermaDate}
+                onDateChange={setMermaDate}
+                onSelectProduct={(p) => handleOpenNewEntry('merma', p)}
+                onOpenCostHistory={setCostModalProduct}
+                onDeleteMovement={handleDeleteMovement}
+                onEditMovement={handleEditMovement}
+              />
+            )}
+
+            {activeTab === 'recepcion' && (
+              <MovementEntryView
+                type="recepcion"
+                supplier={recepcionSupplier}
+                onSupplierChange={setRecepcionSupplier}
+                products={products}
+                movements={movements}
+                costHistory={costHistory}
+                selectedDate={recepcionDate}
+                onDateChange={setRecepcionDate}
+                onSelectProduct={(p) => handleOpenNewEntry('recepcion', p)}
+                onOpenCostHistory={setCostModalProduct}
+                onDeleteMovement={handleDeleteMovement}
+                onEditMovement={handleEditMovement}
+              />
+            )}
+
+            {activeTab === 'excel' && (
+              <ExportView movements={movements} onNotify={showToast} />
+            )}
+
+            {activeTab === 'catalogo' && (
+              <CatalogView
+                products={products}
+                movements={movements}
+                costHistory={costHistory}
+                onAddProduct={handleAddProduct}
+                onDeleteProduct={handleDeleteProduct}
+                onResetCatalog={handleResetCatalog}
+                onOpenCostHistory={setCostModalProduct}
+                onRestoreBackup={handleRestoreBackup}
+                onNotify={showToast}
+              />
+            )}
+
+            {activeTab === 'historial' && (
+              <HistoryView
+                movements={movements}
+                onEditMovement={handleEditMovement}
+                onDeleteMovement={handleDeleteMovement}
+                onNotify={showToast}
+              />
+            )}
+
+            {activeTab === 'red' && (
+              <LanSettingsView
+                isElectron={isElectron}
+                config={lanConfig}
+                networkInfo={networkInfo}
+                connectionStatus={connectionStatus}
+                clientsCount={clientsCount}
+                userName={userName}
+                updateStatus={updateStatus}
+                onUserNameChange={handleUserNameFromSettings}
+                onSaveLanConfig={handleSaveLanConfig}
+                onCheckUpdates={() => window.electronAPI?.checkForUpdates()}
+                onInstallUpdate={() => window.electronAPI?.installUpdate()}
+                onNotify={showToast}
+              />
+            )}
+          </div>
+        </main>
+
+        {/* Mobile Bottom Navigation Bar (hidden on desktop md+) */}
+        <nav className="safe-bottom fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 bg-white/95 px-2 pt-1.5 backdrop-blur-md md:hidden">
+          <div className="mx-auto grid max-w-md grid-cols-5 gap-1">
+            {mobileNavItems.map((item) => {
+              const isActive =
+                activeTab === item.id || (activeTab === 'historial' && item.id === 'inicio');
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`flex flex-col items-center justify-center rounded-xl py-1.5 transition ${
+                    isActive
+                      ? `${item.activeClass} font-bold`
+                      : 'text-slate-400 hover:text-slate-600'
+                  }`}
+                >
+                  {item.icon}
+                  <span className="mt-0.5 text-[10px]">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+
+        {/* Initial LAN Setup Modal (Electron first run) */}
+        {lanConfig && (
+          <LanSetupModal
+            isOpen={showSetupModal}
+            initialConfig={lanConfig}
+            networkInfo={networkInfo}
+            onComplete={handleSaveLanConfig}
+          />
+        )}
+
+        {/* Entry Modal */}
+        <EntryModal
+          isOpen={modalOpen}
+          type={modalType}
+          supplier={recepcionSupplier}
+          product={modalProduct}
+          defaultDate={modalType === 'merma' ? mermaDate : recepcionDate}
+          latestCost={modalProduct ? getLatestCost(costHistory, modalProduct.id) : undefined}
+          costCount={modalProductCosts.length}
+          editingMovement={editingMovement}
+          onClose={() => {
+            setModalOpen(false);
+            setEditingMovement(null);
+          }}
+          onOpenCostHistory={(p) => setCostModalProduct(p)}
+          onSave={handleSaveEntry}
+        />
+
+        {/* Cost History Modal */}
+        <CostHistoryModal
+          isOpen={Boolean(costModalProduct)}
+          product={costModalProduct}
+          history={
+            costModalProduct ? getProductCostHistory(costHistory, costModalProduct.id) : []
+          }
+          onClose={() => setCostModalProduct(null)}
+          onAddCost={handleAddCostRecord}
+          onDeleteCost={handleDeleteCostRecord}
+        />
+
+        {/* Toast Notification */}
+        {toast && (
+          <div className="pointer-events-none fixed bottom-20 left-1/2 z-50 w-[90%] max-w-sm -translate-x-1/2 md:bottom-6">
+            <div
+              className={`rounded-2xl px-4 py-3 text-center text-xs font-bold text-white shadow-lg ${
+                toast.variant === 'error' ? 'bg-rose-600' : 'bg-slate-900'
+              }`}
+            >
+              {toast.message}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default App;

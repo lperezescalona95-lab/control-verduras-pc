@@ -1,0 +1,264 @@
+import type { CostRecord, LanAppState, LanConfig, Movement, Product, UnitType } from '../types';
+
+export type LanConnectionStatus = 'local' | 'connecting' | 'connected' | 'reconnecting';
+
+export function buildLanBaseUrl(config: LanConfig | null): string | null {
+  if (typeof window === 'undefined') return null;
+
+  if (window.electronAPI?.isElectron && config) {
+    if (config.role === 'host') {
+      return `http://127.0.0.1:${config.port || 4789}`;
+    }
+    const ip = (config.hostIp || '').trim();
+    if (!ip) return null;
+    return `http://${ip}:${config.port || 4789}`;
+  }
+
+  return null;
+}
+
+export async function detectWebLanOrigin(): Promise<{
+  baseUrl: string;
+  hostName?: string;
+  ips?: string[];
+} | null> {
+  if (typeof window === 'undefined') return null;
+  if (window.electronAPI?.isElectron) return null;
+  const origin = window.location.origin;
+  if (!origin.startsWith('http')) return null;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    const res = await fetch(`${origin}/api/ping`, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data && data.ok && data.app === 'control-verduras') {
+      return { baseUrl: origin, hostName: data.hostName, ips: data.ips };
+    }
+  } catch {
+    // Standalone web / Vite dev / Capacitor
+  }
+  return null;
+}
+
+export async function testLanConnection(
+  hostIp: string,
+  port = 4789
+): Promise<{ ok: boolean; hostName?: string; version?: string; error?: string }> {
+  const cleanIp = hostIp.trim().replace(/^https?:\/\//i, '').split(':')[0];
+  if (!cleanIp) {
+    return { ok: false, error: 'Ingresa la dirección IP de la PC principal.' };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch(`http://${cleanIp}:${port}/api/ping`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!res.ok) {
+      return { ok: false, error: `El servidor respondió con código ${res.status}.` };
+    }
+    const data = await res.json();
+    if (data?.ok && data?.app === 'control-verduras') {
+      return { ok: true, hostName: data.hostName, version: data.version };
+    }
+    return { ok: false, error: 'La dirección no corresponde a Control Verduras.' };
+  } catch {
+    return {
+      ok: false,
+      error: `No se pudo conectar a ${cleanIp}:${port}. Verifica la IP, que ambas PCs estén en la misma red LAN y el firewall de Windows.`,
+    };
+  }
+}
+
+async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  if (!res.ok) {
+    let msg = `Error HTTP ${res.status}`;
+    try {
+      const errData = await res.json();
+      if (errData?.error) msg = errData.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+export async function fetchLanState(baseUrl: string): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/state`);
+}
+
+export async function apiSeedProducts(
+  baseUrl: string,
+  products: Product[]
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/seed`, {
+    method: 'POST',
+    body: JSON.stringify({ products }),
+  });
+}
+
+export async function apiAddMovement(
+  baseUrl: string,
+  movement: Movement,
+  costRecord?: CostRecord
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/movements`, {
+    method: 'POST',
+    body: JSON.stringify({ movement, costRecord }),
+  });
+}
+
+export async function apiUpdateMovement(
+  baseUrl: string,
+  id: string,
+  patch: {
+    quantity: number;
+    billedQuantity?: number;
+    cost?: number;
+    unit: UnitType;
+    date: string;
+    note?: string;
+  }
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/movements/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function apiDeleteMovement(baseUrl: string, id: string): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/movements/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function apiAddCost(baseUrl: string, costRecord: CostRecord): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/costs`, {
+    method: 'POST',
+    body: JSON.stringify(costRecord),
+  });
+}
+
+export async function apiDeleteCost(baseUrl: string, id: string): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/costs/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function apiAddProduct(baseUrl: string, product: Product): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/products`, {
+    method: 'POST',
+    body: JSON.stringify(product),
+  });
+}
+
+export async function apiDeleteProduct(baseUrl: string, id: string): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/products/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function apiResetProducts(baseUrl: string, products: Product[]): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/products/reset`, {
+    method: 'POST',
+    body: JSON.stringify({ products }),
+  });
+}
+
+export async function apiRestoreBackup(
+  baseUrl: string,
+  data: { products: Product[]; movements: Movement[]; costHistory: CostRecord[] }
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/backup/restore`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+export function connectLanWebSocket(
+  baseUrl: string,
+  callbacks: {
+    onState: (state: LanAppState) => void;
+    onStatusChange: (status: LanConnectionStatus) => void;
+    onClientsCount?: (count: number) => void;
+  }
+): () => void {
+  let closedByUser = false;
+  let socket: WebSocket | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const wsUrl = baseUrl.replace(/^http/i, 'ws') + '/ws';
+
+  function connect() {
+    if (closedByUser) return;
+    callbacks.onStatusChange('connecting');
+
+    try {
+      socket = new WebSocket(wsUrl);
+    } catch {
+      scheduleReconnect();
+      return;
+    }
+
+    socket.onopen = () => {
+      callbacks.onStatusChange('connected');
+    };
+
+    socket.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(String(event.data));
+        if (msg?.type === 'state' && msg.payload) {
+          callbacks.onState(msg.payload);
+        } else if (msg?.type === 'clients' && typeof msg.count === 'number') {
+          callbacks.onClientsCount?.(msg.count);
+        }
+      } catch {
+        // ignore malformed message
+      }
+    };
+
+    socket.onclose = () => {
+      if (!closedByUser) {
+        callbacks.onStatusChange('reconnecting');
+        scheduleReconnect();
+      }
+    };
+
+    socket.onerror = () => {
+      socket?.close();
+    };
+  }
+
+  function scheduleReconnect() {
+    if (closedByUser || reconnectTimer) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connect();
+    }, 2500);
+  }
+
+  connect();
+
+  return () => {
+    closedByUser = true;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    if (socket) {
+      try {
+        socket.close();
+      } catch {
+        // ignore
+      }
+    }
+  };
+}
