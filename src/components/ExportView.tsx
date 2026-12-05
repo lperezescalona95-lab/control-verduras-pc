@@ -94,7 +94,7 @@ export const ExportView: React.FC<ExportViewProps> = ({ movements, onNotify }) =
       {/* Header */}
       <div
         className={`rounded-3xl bg-gradient-to-r p-4 text-white shadow-md ${
-          isTimote ? 'from-indigo-700 to-blue-700' : 'from-teal-700 to-emerald-700'
+          isTimote ? 'from-indigo-700/90 to-blue-700/90' : 'from-teal-700/90 to-emerald-700/90'
         }`}
       >
         <div className="flex items-center gap-3">
@@ -111,7 +111,7 @@ export const ExportView: React.FC<ExportViewProps> = ({ movements, onNotify }) =
       </div>
 
       {/* Step 1: Supplier */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+      <div className="glass-card rounded-2xl p-3.5">
         <div className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-500">
           <Truck className="h-4 w-4 text-slate-600" />
           1. ¿De quién es este inventario?
@@ -146,7 +146,7 @@ export const ExportView: React.FC<ExportViewProps> = ({ movements, onNotify }) =
       </div>
 
       {/* Step 2: Date range */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+      <div className="glass-card rounded-2xl p-4">
         <div className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
           <CalendarRange className="h-4 w-4 text-emerald-700" />
           2. Rango de fechas (semanal / personalizado)
@@ -208,12 +208,12 @@ export const ExportView: React.FC<ExportViewProps> = ({ movements, onNotify }) =
 
       {/* Summary stats */}
       <div className={`grid gap-2 ${isTimote ? 'grid-cols-3' : 'grid-cols-3'}`}>
-        <div className="rounded-2xl border border-slate-200 bg-white p-3 text-center">
+        <div className="glass-card rounded-2xl p-3 text-center">
           <p className="text-[11px] font-medium text-slate-500">Recibidos</p>
           <p className="mt-0.5 text-lg font-extrabold text-slate-900">{rows.length}</p>
           <p className="text-[10px] text-slate-400">productos</p>
         </div>
-        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-3 text-center">
+        <div className="glass-card glass-tint-emerald rounded-2xl border-emerald-200 bg-emerald-50/60 p-3 text-center">
           <p className="text-[11px] font-medium text-emerald-700">Total Kilos R</p>
           <p className="mt-0.5 text-lg font-extrabold text-emerald-800">
             {formatQuantity(totalKilosR)}
@@ -224,17 +224,17 @@ export const ExportView: React.FC<ExportViewProps> = ({ movements, onNotify }) =
             </p>
           )}
         </div>
-        <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-3 text-center">
-          <p className="text-[11px] font-medium text-rose-700">Total Merma</p>
-          <p className="mt-0.5 text-lg font-extrabold text-rose-800">
+        <div className="glass-card glass-tint-purple rounded-2xl border-purple-200 bg-purple-50/60 p-3 text-center">
+          <p className="text-[11px] font-medium text-purple-700">Total Merma</p>
+          <p className="mt-0.5 text-lg font-extrabold text-purple-800">
             {formatQuantity(totalMerma)}
           </p>
-          <p className="text-[10px] text-rose-500">general</p>
+          <p className="text-[10px] text-purple-600">general</p>
         </div>
       </div>
 
       {/* Live Preview Table */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+      <div className="glass-card rounded-2xl p-4">
         <div className="mb-3 flex items-center justify-between gap-2">
           <div>
             <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
@@ -260,7 +260,7 @@ export const ExportView: React.FC<ExportViewProps> = ({ movements, onNotify }) =
               <thead>
                 <tr className="border-b border-slate-200 text-[11px] font-bold uppercase text-slate-500">
                   <th className="py-2 pr-2">Producto</th>
-                  <th className="px-1.5 py-2 text-right text-rose-600">Merma</th>
+                  <th className="px-1.5 py-2 text-right text-purple-600">Merma</th>
                   {isTimote && (
                     <th className="px-1.5 py-2 text-right text-indigo-700">Kilos P</th>
                   )}
@@ -278,7 +278,7 @@ export const ExportView: React.FC<ExportViewProps> = ({ movements, onNotify }) =
                         {row.receptionCount === 1 ? 'carga' : 'cargas'}
                       </p>
                     </td>
-                    <td className="px-1.5 py-2.5 text-right font-semibold text-rose-600">
+                    <td className="px-1.5 py-2.5 text-right font-semibold text-purple-600">
                       {formatQuantity(row.merma)}
                     </td>
                     {isTimote && (
@@ -298,7 +298,7 @@ export const ExportView: React.FC<ExportViewProps> = ({ movements, onNotify }) =
       </div>
 
       {/* Info banner */}
-      <div className="flex items-start gap-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 text-xs text-slate-600">
+      <div className="glass-card flex items-start gap-2.5 rounded-2xl p-3.5 text-xs text-slate-600">
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
         <p>
           El Excel se genera con la misma estructura y <strong>fórmulas reales</strong> de tu

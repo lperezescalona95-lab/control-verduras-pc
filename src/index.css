@@ -14,42 +14,144 @@
   }
 }
 
-/* Global cohesive dark-mode surface & text overrides for all screens & modals */
+/* Soft ambient gradient mesh so frosted glass visibly refracts in both Light and Dark modes */
+.glass-app-bg {
+  background-color: #e5edf2;
+  background-image:
+    radial-gradient(620px circle at 8% 15%, rgba(16, 185, 129, 0.17), transparent 58%),
+    radial-gradient(620px circle at 90% 18%, rgba(139, 92, 246, 0.16), transparent 58%),
+    radial-gradient(680px circle at 52% 90%, rgba(16, 185, 129, 0.12), transparent 62%),
+    radial-gradient(520px circle at 18% 85%, rgba(168, 85, 247, 0.13), transparent 58%);
+  background-attachment: fixed;
+}
+
+html.dark .glass-app-bg {
+  background-color: #070d19;
+  background-image:
+    radial-gradient(620px circle at 8% 30%, rgba(16, 185, 129, 0.18), transparent 58%),
+    radial-gradient(640px circle at 88% 18%, rgba(139, 92, 246, 0.17), transparent 58%),
+    radial-gradient(680px circle at 58% 88%, rgba(16, 185, 129, 0.12), transparent 60%),
+    radial-gradient(500px circle at 22% 85%, rgba(168, 85, 247, 0.13), transparent 58%);
+  background-attachment: fixed;
+}
+
+/* True Frosted Glass Sidebar */
+.glass-sidebar {
+  background-color: rgba(255, 255, 255, 0.46);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  border-right: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow: 4px 0 24px -8px rgba(15, 23, 42, 0.08);
+}
+
+html.dark .glass-sidebar {
+  background-color: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(24px) saturate(145%);
+  -webkit-backdrop-filter: blur(24px) saturate(145%);
+  border-right: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 4px 0 28px -10px rgba(2, 6, 23, 0.6);
+}
+
+/* True Frosted Glass Top Header */
+.glass-header {
+  background-color: rgba(255, 255, 255, 0.48);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.7);
+}
+
+html.dark .glass-header {
+  background-color: rgba(15, 23, 42, 0.38);
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+/* True Frosted Glass Card with crisp specular rim */
+.glass-card {
+  background-color: rgba(255, 255, 255, 0.52);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  box-shadow:
+    0 8px 28px -8px rgba(15, 23, 42, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+html.dark .glass-card {
+  background-color: rgba(15, 23, 42, 0.34);
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow:
+    0 12px 32px -12px rgba(2, 6, 23, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.11);
+}
+
+/* Keep modal glass panels slightly denser so form fields stay 100% readable */
+.fixed.inset-0 .glass-card {
+  background-color: rgba(255, 255, 255, 0.82);
+}
+
+html.dark .fixed.inset-0 .glass-card {
+  background-color: rgba(15, 23, 42, 0.72);
+}
+
+/* Gentle corner wash tints (low glare, eye-friendly) */
+.glass-tint-emerald {
+  background-image: radial-gradient(circle at 92% 12%, rgba(16, 185, 129, 0.11), transparent 65%);
+}
+
+html.dark .glass-tint-emerald {
+  background-image: radial-gradient(circle at 92% 12%, rgba(16, 185, 129, 0.13), transparent 65%);
+}
+
+.glass-tint-purple {
+  background-image: radial-gradient(circle at 92% 12%, rgba(139, 92, 246, 0.11), transparent 65%);
+}
+
+html.dark .glass-tint-purple {
+  background-image: radial-gradient(circle at 92% 12%, rgba(168, 85, 247, 0.13), transparent 65%);
+}
+
+/* Global cohesive dark-mode surface & text overrides */
 html.dark body {
-  background-color: #020617;
+  background-color: #070d19;
   color: #f1f5f9;
 }
 
 html.dark .bg-slate-50,
 html.dark .bg-slate-50\/60 {
-  background-color: #0f172a !important;
+  background-color: rgba(15, 23, 42, 0.42) !important;
 }
 
 html.dark .bg-slate-100 {
-  background-color: #1e293b !important;
+  background-color: rgba(30, 41, 59, 0.52) !important;
 }
 
 html.dark .bg-slate-200\/70,
 html.dark .bg-slate-200\/80 {
-  background-color: #020617 !important;
+  background-color: #070d19 !important;
 }
 
 html.dark .bg-white,
 html.dark .bg-white\/95,
 html.dark .bg-white\/90,
 html.dark .bg-white\/70 {
-  background-color: #1e293b !important;
+  background-color: rgba(15, 23, 42, 0.4) !important;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
 }
 
 html.dark .border-slate-200,
 html.dark .border-slate-200\/90,
 html.dark .border-slate-200\/80,
 html.dark .border-slate-300 {
-  border-color: #334155 !important;
+  border-color: rgba(255, 255, 255, 0.11) !important;
 }
 
 html.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]) {
-  border-color: #334155 !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
 }
 
 html.dark .text-slate-900 {
@@ -78,24 +180,45 @@ html.dark .text-slate-400 {
 
 /* Soft accent surfaces in dark mode */
 html.dark .bg-emerald-50,
-html.dark .bg-emerald-50\/60 {
+html.dark .bg-emerald-50\/60,
+html.dark .bg-emerald-50\/70,
+html.dark .bg-emerald-100 {
   background-color: rgba(16, 185, 129, 0.14) !important;
 }
-html.dark .border-emerald-200 {
-  border-color: rgba(16, 185, 129, 0.35) !important;
+html.dark .border-emerald-200,
+html.dark .border-emerald-300 {
+  border-color: rgba(16, 185, 129, 0.32) !important;
 }
 html.dark .text-emerald-700,
 html.dark .text-emerald-800,
-html.dark .text-emerald-900 {
+html.dark .text-emerald-900,
+html.dark .text-emerald-950 {
   color: #6ee7b7 !important;
+}
+
+html.dark .bg-purple-50,
+html.dark .bg-purple-50\/60,
+html.dark .bg-purple-50\/70,
+html.dark .bg-purple-100 {
+  background-color: rgba(168, 85, 247, 0.15) !important;
+}
+html.dark .border-purple-200,
+html.dark .border-purple-300 {
+  border-color: rgba(168, 85, 247, 0.34) !important;
+}
+html.dark .text-purple-600,
+html.dark .text-purple-700,
+html.dark .text-purple-800,
+html.dark .text-purple-900 {
+  color: #d8b4fe !important;
 }
 
 html.dark .bg-rose-50,
 html.dark .bg-rose-50\/60 {
-  background-color: rgba(244, 63, 94, 0.15) !important;
+  background-color: rgba(244, 63, 94, 0.14) !important;
 }
 html.dark .border-rose-200 {
-  border-color: rgba(244, 63, 94, 0.35) !important;
+  border-color: rgba(244, 63, 94, 0.32) !important;
 }
 html.dark .text-rose-700,
 html.dark .text-rose-800 {
@@ -103,25 +226,29 @@ html.dark .text-rose-800 {
 }
 
 html.dark .bg-indigo-50,
+html.dark .bg-indigo-50\/60,
 html.dark .bg-indigo-100 {
-  background-color: rgba(99, 102, 241, 0.18) !important;
+  background-color: rgba(99, 102, 241, 0.16) !important;
 }
-html.dark .border-indigo-200 {
-  border-color: rgba(99, 102, 241, 0.4) !important;
+html.dark .border-indigo-200,
+html.dark .border-indigo-300 {
+  border-color: rgba(99, 102, 241, 0.35) !important;
 }
 html.dark .text-indigo-700,
-html.dark .text-indigo-900 {
+html.dark .text-indigo-800,
+html.dark .text-indigo-900,
+html.dark .text-indigo-950 {
   color: #a5b4fc !important;
 }
 
 html.dark .bg-amber-50,
 html.dark .bg-amber-50\/70,
 html.dark .bg-amber-50\/75 {
-  background-color: rgba(245, 158, 11, 0.15) !important;
+  background-color: rgba(245, 158, 11, 0.14) !important;
 }
 html.dark .border-amber-200,
 html.dark .border-amber-300 {
-  border-color: rgba(245, 158, 11, 0.38) !important;
+  border-color: rgba(245, 158, 11, 0.32) !important;
 }
 html.dark .text-amber-700,
 html.dark .text-amber-800,
@@ -130,20 +257,21 @@ html.dark .text-amber-900\/70 {
 }
 
 html.dark .bg-teal-50 {
-  background-color: rgba(20, 184, 166, 0.16) !important;
+  background-color: rgba(20, 184, 166, 0.14) !important;
 }
-html.dark .text-teal-700 {
+html.dark .text-teal-700,
+html.dark .text-teal-800 {
   color: #5eead4 !important;
 }
 
-/* Inputs inside colored header banners stay readable */
+/* Inputs inside dark mode stay crisp and readable */
 html.dark input[type='date'],
 html.dark input[type='text'],
 html.dark input[type='number'],
 html.dark select {
-  background-color: #0f172a !important;
+  background-color: rgba(15, 23, 42, 0.65) !important;
   color: #f8fafc !important;
-  border-color: #334155 !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
 }
 
 .safe-bottom {

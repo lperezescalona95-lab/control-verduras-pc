@@ -1,7 +1,7 @@
 {
   "name": "mercado-verduras",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Control de inventario, merma y recepción de verduras en red LAN",
   "author": "lperezescalona95-lab",
   "main": "electron/main.cjs",
@@ -26,6 +26,7 @@
     "lucide-react": "^1.76.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "recharts": "^3.11.3",
     "ws": "^8.23.1",
     "xlsx": "^0.18.5"
   },

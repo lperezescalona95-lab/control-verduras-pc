@@ -87,19 +87,19 @@ export const EntryModal: React.FC<EntryModalProps> = ({
   if (!isOpen || !product) return null;
 
   const accentBg = isMerma
-    ? 'bg-rose-600 hover:bg-rose-700'
+    ? 'bg-purple-600 hover:bg-purple-700'
     : isTimote
       ? 'bg-indigo-700 hover:bg-indigo-800'
       : 'bg-emerald-700 hover:bg-emerald-800';
 
   const accentLight = isMerma
-    ? 'bg-rose-50 text-rose-700 border-rose-200'
+    ? 'bg-purple-50 text-purple-700 border-purple-200'
     : isTimote
       ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
       : 'bg-emerald-50 text-emerald-700 border-emerald-200';
 
   const accentRing = isMerma
-    ? 'focus:border-rose-500 focus:ring-rose-200'
+    ? 'focus:border-purple-500 focus:ring-purple-200'
     : isTimote
       ? 'focus:border-indigo-600 focus:ring-indigo-200'
       : 'focus:border-emerald-600 focus:ring-emerald-200';
@@ -164,11 +164,11 @@ export const EntryModal: React.FC<EntryModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-[2px] sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/55 backdrop-blur-xs sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
-        className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl sm:rounded-3xl"
+        className="glass-card max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-3xl p-5 shadow-2xl sm:rounded-3xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -367,7 +367,7 @@ export const EntryModal: React.FC<EntryModalProps> = ({
                     className={`rounded-xl border py-2 text-xs font-semibold transition active:scale-95 ${
                       selected
                         ? isMerma
-                          ? 'border-rose-600 bg-rose-600 text-white shadow-sm'
+                          ? 'border-purple-600 bg-purple-600 text-white shadow-sm'
                           : isTimote
                             ? 'border-indigo-700 bg-indigo-700 text-white shadow-sm'
                             : 'border-emerald-700 bg-emerald-700 text-white shadow-sm'

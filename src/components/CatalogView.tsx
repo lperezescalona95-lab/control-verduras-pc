@@ -1,44 +1,24 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Download, History, Plus, RotateCcw, Search, Trash2, Upload } from 'lucide-react';
-import type { CostRecord, Movement, Product, ProductCategory, UnitType } from '../types';
-import {
-  INITIAL_VENEZUELA_PRODUCTS,
-  PRODUCT_CATEGORIES,
-  UNIT_OPTIONS,
-} from '../data/venezuelaProducts';
-import {
-  formatCost,
-  generateId,
-  getLatestCost,
-  getTodayISO,
-  normalizeText,
-} from '../utils/storage';
+import React, { useMemo, useState } from 'react';
+import { History, Plus, Search, Trash2 } from 'lucide-react';
+import type { CostRecord, Product, ProductCategory, UnitType } from '../types';
+import { PRODUCT_CATEGORIES, UNIT_OPTIONS } from '../data/venezuelaProducts';
+import { formatCost, generateId, getLatestCost, normalizeText } from '../utils/storage';
 
 interface CatalogViewProps {
   products: Product[];
-  movements: Movement[];
   costHistory: CostRecord[];
   onAddProduct: (product: Product) => void;
   onDeleteProduct: (id: string) => void;
-  onResetCatalog: () => void;
   onOpenCostHistory: (product: Product) => void;
-  onRestoreBackup: (data: {
-    products: Product[];
-    movements: Movement[];
-    costHistory?: CostRecord[];
-  }) => void;
   onNotify: (message: string, variant?: 'success' | 'error') => void;
 }
 
 export const CatalogView: React.FC<CatalogViewProps> = ({
   products,
-  movements,
   costHistory,
   onAddProduct,
   onDeleteProduct,
-  onResetCatalog,
   onOpenCostHistory,
-  onRestoreBackup,
   onNotify,
 }) => {
   const [search, setSearch] = useState('');
@@ -46,7 +26,6 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   const [newName, setNewName] = useState('');
   const [newCategory, setNewCategory] = useState<ProductCategory>('Hortalizas');
   const [newUnit, setNewUnit] = useState<UnitType>('Kg');
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const filtered = useMemo(() => {
     const q = normalizeText(search);
@@ -76,49 +55,6 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
     onNotify(`"${clean}" agregado al catálogo.`, 'success');
   };
 
-  const handleDownloadBackup = () => {
-    const payload = {
-      version: 2,
-      exportedAt: new Date().toISOString(),
-      products,
-      movements,
-      costHistory,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Respaldo_Verduras_${getTodayISO()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    onNotify('Respaldo JSON descargado.', 'success');
-  };
-
-  const handleUploadBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result));
-        if (Array.isArray(parsed.products) && Array.isArray(parsed.movements)) {
-          onRestoreBackup({
-            products: parsed.products,
-            movements: parsed.movements,
-            costHistory: Array.isArray(parsed.costHistory) ? parsed.costHistory : [],
-          });
-          onNotify('Respaldo restaurado correctamente.', 'success');
-        } else {
-          onNotify('El archivo no tiene el formato de respaldo válido.', 'error');
-        }
-      } catch {
-        onNotify('Error al leer el archivo de respaldo.', 'error');
-      }
-    };
-    reader.readAsText(file);
-    e.target.value = '';
-  };
-
   return (
     <div className="space-y-4 pb-4">
       <div className="flex items-center justify-between">
@@ -140,7 +76,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       {showAddForm && (
         <form
           onSubmit={handleCreate}
-          className="space-y-3 rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm"
+          className="glass-card space-y-3 rounded-2xl border-emerald-200 p-4"
         >
           <h3 className="text-sm font-bold text-slate-800">Agregar nueva verdura o fruta</h3>
           <div>
@@ -225,7 +161,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           return (
             <div
               key={p.id}
-              className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white px-3.5 py-3"
+              className="glass-card flex items-center justify-between gap-2 rounded-2xl px-3.5 py-3"
             >
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-bold text-slate-800">{p.name}</p>
@@ -270,60 +206,6 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             </div>
           );
         })}
-      </div>
-
-      {/* Local Backup & Reset section */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4">
-        <h3 className="text-xs font-bold uppercase tracking-wide text-slate-500">
-          Respaldo local del teléfono
-        </h3>
-        <p className="mt-1 text-xs text-slate-500">
-          Todos tus datos (productos, movimientos e historial de costos) se guardan directamente en
-          el teléfono.
-        </p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={handleDownloadBackup}
-            className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Guardar respaldo
-          </button>
-
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            Restaurar respaldo
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="application/json"
-            className="hidden"
-            onChange={handleUploadBackup}
-          />
-
-          <button
-            type="button"
-            onClick={() => {
-              if (
-                window.confirm(
-                  `¿Restaurar los ${INITIAL_VENEZUELA_PRODUCTS.length} productos base? (No borra tus movimientos ni costos)`
-                )
-              ) {
-                onResetCatalog();
-              }
-            }}
-            className="flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Restaurar lista base
-          </button>
-        </div>
       </div>
     </div>
   );

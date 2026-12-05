@@ -130,7 +130,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       </div>
 
       {/* Date range + PDF button card */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+      <div className="glass-card rounded-2xl p-3.5">
         <div className="mb-2.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-500">
           <CalendarRange className="h-4 w-4 text-emerald-700" />
           Rango de fechas
@@ -208,7 +208,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
                 active
                   ? f.id === 'merma'
-                    ? 'bg-rose-600 text-white'
+                    ? 'bg-purple-600 text-white'
                     : f.id === 'timote'
                       ? 'bg-indigo-700 text-white'
                       : 'bg-emerald-700 text-white'
@@ -257,14 +257,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   return (
                     <div
                       key={m.id}
-                      className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white px-3.5 py-3"
+                      className="glass-card flex items-center justify-between gap-2 rounded-2xl px-3.5 py-3"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span
                             className={`h-2.5 w-2.5 shrink-0 rounded-full ${
                               isMerma
-                                ? 'bg-rose-500'
+                                ? 'bg-purple-500'
                                 : isTimote
                                   ? 'bg-indigo-600'
                                   : 'bg-emerald-600'
@@ -297,7 +297,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         <span
                           className={`rounded-xl px-2 py-1 text-[11px] font-bold ${
                             isMerma
-                              ? 'bg-rose-50 text-rose-700'
+                              ? 'bg-purple-50 text-purple-700'
                               : isTimote
                                 ? 'bg-indigo-50 text-indigo-700'
                                 : 'bg-emerald-50 text-emerald-700'
@@ -318,7 +318,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onDeleteMovement(m.id)}
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-purple-50 hover:text-purple-700"
                           aria-label="Eliminar"
                         >
                           <Trash2 className="h-4 w-4" />

@@ -184,7 +184,7 @@ export const LanSettingsView: React.FC<LanSettingsViewProps> = ({
         {/* User name card */}
         <form
           onSubmit={handleSaveName}
-          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+          className="glass-card rounded-2xl p-5"
         >
           <div className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
             <User className="h-4 w-4 text-emerald-700" />
@@ -211,7 +211,7 @@ export const LanSettingsView: React.FC<LanSettingsViewProps> = ({
         </form>
 
         {/* Auto-update card */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+        <div className="glass-card rounded-2xl p-5">
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
               <DownloadCloud className="h-4 w-4 text-indigo-700" />
@@ -287,7 +287,7 @@ export const LanSettingsView: React.FC<LanSettingsViewProps> = ({
       {isElectron && config && (
         <form
           onSubmit={handleSaveNetwork}
-          className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+          className="glass-card space-y-4 rounded-2xl p-5"
         >
           <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
             <Server className="h-4 w-4 text-emerald-700" />

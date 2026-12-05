@@ -99,16 +99,16 @@ export const MovementEntryView: React.FC<MovementEntryViewProps> = ({
   }, [products, search, selectedCategory]);
 
   const headerGradient = isMerma
-    ? 'from-rose-600 to-red-600'
+    ? 'from-purple-700/90 to-violet-700/90'
     : isTimote
-      ? 'from-indigo-700 to-blue-700'
-      : 'from-emerald-700 to-teal-700';
+      ? 'from-indigo-700/90 to-blue-700/90'
+      : 'from-emerald-700/90 to-teal-700/90';
 
   return (
     <div className="space-y-3.5 pb-4">
       {/* Supplier selector BEFORE loading (Reception only) */}
       {!isMerma && onSupplierChange && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xs">
+        <div className="glass-card rounded-2xl p-2.5">
           <div className="mb-2 flex items-center gap-1.5 px-1 text-[11px] font-bold uppercase tracking-wide text-slate-500">
             <Truck className="h-3.5 w-3.5" />
             Elige el proveedor antes de cargar
@@ -183,7 +183,7 @@ export const MovementEntryView: React.FC<MovementEntryViewProps> = ({
 
       {/* Collapsible loaded items for selected date */}
       {showLoadedForDate && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
+        <div className="glass-card rounded-2xl p-3.5">
           <div className="mb-2 flex items-center justify-between">
             <h3 className="text-xs font-bold uppercase tracking-wide text-slate-600">
               Cargado el {formatDateDisplay(selectedDate)}
@@ -226,7 +226,7 @@ export const MovementEntryView: React.FC<MovementEntryViewProps> = ({
                     <span
                       className={`text-right text-xs font-bold ${
                         isMerma
-                          ? 'text-rose-700'
+                          ? 'text-purple-700'
                           : isTimote
                             ? 'text-indigo-700'
                             : 'text-emerald-700'
@@ -239,7 +239,7 @@ export const MovementEntryView: React.FC<MovementEntryViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onDeleteMovement(m.id)}
-                      className="rounded-lg p-1 text-slate-400 hover:bg-rose-100 hover:text-rose-600"
+                      className="rounded-lg p-1 text-slate-400 hover:bg-purple-100 hover:text-purple-700"
                       aria-label="Eliminar"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -286,7 +286,7 @@ export const MovementEntryView: React.FC<MovementEntryViewProps> = ({
               className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
                 active
                   ? isMerma
-                    ? 'bg-rose-600 text-white shadow-xs'
+                    ? 'bg-purple-600 text-white shadow-xs'
                     : isTimote
                       ? 'bg-indigo-700 text-white shadow-xs'
                       : 'bg-emerald-700 text-white shadow-xs'
@@ -317,7 +317,7 @@ export const MovementEntryView: React.FC<MovementEntryViewProps> = ({
             return (
               <div
                 key={product.id}
-                className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200/90 bg-white px-3.5 py-3 shadow-2xs transition hover:border-slate-300 hover:shadow-sm"
+                className="glass-card flex items-center justify-between gap-2 rounded-2xl px-3.5 py-3 transition hover:border-slate-300"
               >
                 <button
                   type="button"
@@ -348,7 +348,7 @@ export const MovementEntryView: React.FC<MovementEntryViewProps> = ({
                     <span
                       className={`rounded-xl px-2 py-1 text-[11px] font-bold ${
                         isMerma
-                          ? 'bg-rose-50 text-rose-700'
+                          ? 'bg-purple-50 text-purple-700'
                           : isTimote
                             ? 'bg-indigo-50 text-indigo-700'
                             : 'bg-emerald-50 text-emerald-700'
@@ -376,7 +376,7 @@ export const MovementEntryView: React.FC<MovementEntryViewProps> = ({
                     type="button"
                     onClick={() => onSelectProduct(product)}
                     className={`flex h-9 w-9 items-center justify-center rounded-xl text-white shadow-xs transition active:scale-95 ${
-                      isMerma ? 'bg-rose-600' : isTimote ? 'bg-indigo-700' : 'bg-emerald-700'
+                      isMerma ? 'bg-purple-600' : isTimote ? 'bg-indigo-700' : 'bg-emerald-700'
                     }`}
                     aria-label={`Cargar ${product.name}`}
                   >

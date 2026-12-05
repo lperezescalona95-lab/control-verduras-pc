@@ -10,6 +10,8 @@ import {
   ListChecks,
   Moon,
   Network,
+  PanelLeftClose,
+  PanelLeftOpen,
   Sun,
   User,
 } from 'lucide-react';
@@ -47,8 +49,6 @@ import {
   apiDeleteCost,
   apiDeleteMovement,
   apiDeleteProduct,
-  apiResetProducts,
-  apiRestoreBackup,
   apiSeedProducts,
   apiUpdateMovement,
   buildLanBaseUrl,
@@ -81,7 +81,7 @@ export function App() {
   const [recepcionDate, setRecepcionDate] = useState<string>(() => getTodayISO());
   const [recepcionSupplier, setRecepcionSupplier] = useState<Supplier>('valencia');
 
-  // Theme
+  // Theme & Collapsible Sidebar
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
       return localStorage.getItem('control_verduras_theme_v1') === 'dark';
@@ -89,6 +89,24 @@ export function App() {
       return false;
     }
   });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('control_verduras_sidebar_v1') === 'collapsed';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'control_verduras_sidebar_v1',
+        sidebarCollapsed ? 'collapsed' : 'expanded'
+      );
+    } catch {
+      // ignore
+    }
+  }, [sidebarCollapsed]);
 
   // LAN / Desktop state
   const [lanConfig, setLanConfig] = useState<LanConfig | null>(null);
@@ -526,44 +544,6 @@ export function App() {
     setProducts((prev) => prev.filter((p) => p.id !== id));
   };
 
-  const handleResetCatalog = async () => {
-    if (lanBaseUrl) {
-      try {
-        const nextState = await apiResetProducts(lanBaseUrl, INITIAL_VENEZUELA_PRODUCTS);
-        applyLanState(nextState);
-        showToast('Lista base restaurada.');
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Error al restaurar catálogo.', 'error');
-      }
-      return;
-    }
-    setProducts(INITIAL_VENEZUELA_PRODUCTS);
-    showToast('Lista base restaurada.');
-  };
-
-  const handleRestoreBackup = async (data: {
-    products: Product[];
-    movements: Movement[];
-    costHistory?: CostRecord[];
-  }) => {
-    if (lanBaseUrl) {
-      try {
-        const nextState = await apiRestoreBackup(lanBaseUrl, {
-          products: data.products,
-          movements: data.movements,
-          costHistory: data.costHistory ?? [],
-        });
-        applyLanState(nextState);
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Error al restaurar en LAN.', 'error');
-      }
-      return;
-    }
-    setProducts(data.products);
-    setMovements(data.movements);
-    if (data.costHistory) setCostHistory(data.costHistory);
-  };
-
   const desktopNavItems: {
     id: TabId;
     label: string;
@@ -574,44 +554,51 @@ export function App() {
       {
         id: 'inicio',
         label: 'Inicio',
-        icon: <Home className="h-5 w-5" />,
-        activeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+        icon: <Home className="h-5 w-5 shrink-0" />,
+        activeClass:
+          'bg-emerald-500/12 text-emerald-700 border-emerald-500/30 dark:text-emerald-300',
       },
       {
         id: 'merma',
         label: 'Cargar Merma',
-        icon: <ArrowDownCircle className="h-5 w-5" />,
-        activeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+        icon: <ArrowDownCircle className="h-5 w-5 shrink-0" />,
+        activeClass:
+          'bg-purple-500/12 text-purple-700 border-purple-500/30 dark:text-purple-300',
       },
       {
         id: 'recepcion',
         label: 'Recepción',
-        icon: <ArrowUpCircle className="h-5 w-5" />,
-        activeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+        icon: <ArrowUpCircle className="h-5 w-5 shrink-0" />,
+        activeClass:
+          'bg-emerald-500/12 text-emerald-700 border-emerald-500/30 dark:text-emerald-300',
       },
       {
         id: 'excel',
         label: 'Exportar Excel',
-        icon: <FileSpreadsheet className="h-5 w-5" />,
-        activeClass: 'bg-teal-50 text-teal-800 border-teal-200',
+        icon: <FileSpreadsheet className="h-5 w-5 shrink-0" />,
+        activeClass:
+          'bg-teal-500/12 text-teal-700 border-teal-500/30 dark:text-teal-300',
       },
       {
         id: 'historial',
         label: 'Historial y PDF',
-        icon: <Clock className="h-5 w-5" />,
-        activeClass: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+        icon: <Clock className="h-5 w-5 shrink-0" />,
+        activeClass:
+          'bg-purple-500/12 text-purple-700 border-purple-500/30 dark:text-purple-300',
       },
       {
         id: 'catalogo',
         label: 'Lista y Costos',
-        icon: <ListChecks className="h-5 w-5" />,
-        activeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+        icon: <ListChecks className="h-5 w-5 shrink-0" />,
+        activeClass:
+          'bg-emerald-500/12 text-emerald-700 border-emerald-500/30 dark:text-emerald-300',
       },
       {
         id: 'red',
         label: 'Red LAN',
-        icon: <Network className="h-5 w-5" />,
-        activeClass: 'bg-slate-100 text-slate-900 border-slate-300',
+        icon: <Network className="h-5 w-5 shrink-0" />,
+        activeClass:
+          'bg-slate-500/12 text-slate-900 border-slate-400/30 dark:text-slate-100',
       },
     ],
     []
@@ -628,7 +615,7 @@ export function App() {
       id: 'merma',
       label: 'Merma',
       icon: <ArrowDownCircle className="h-5 w-5" />,
-      activeClass: 'text-rose-600',
+      activeClass: 'text-purple-600',
     },
     {
       id: 'recepcion',
@@ -673,58 +660,110 @@ export function App() {
         : 'bg-slate-100 text-slate-600 border-slate-200';
 
   return (
-    <div className="flex min-h-dvh bg-slate-50">
-      {/* Desktop Left Sidebar (md and larger) */}
-      <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-200 bg-white md:flex">
-        <div className="flex items-center gap-3 border-b border-slate-200 px-5 py-4">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-700 text-white shadow-xs">
-            <Leaf className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-base font-extrabold leading-tight text-slate-900">
-              Control Verduras
-            </h1>
-            <p className="text-[11px] font-medium text-slate-500">Timote · Valencia · LAN</p>
-          </div>
+    <div className="glass-app-bg flex min-h-dvh transition-colors duration-300">
+      {/* Desktop Collapsible Glass Sidebar (md and larger) */}
+      <aside
+        className={`glass-sidebar sticky top-0 hidden h-dvh shrink-0 flex-col transition-all duration-300 md:flex ${
+          sidebarCollapsed ? 'w-[76px]' : 'w-64'
+        }`}
+      >
+        <div
+          className={`flex items-center border-b border-slate-200/70 py-4 dark:border-white/10 ${
+            sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-4'
+          }`}
+        >
+          {!sidebarCollapsed && (
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600/90 text-white shadow-xs">
+                <Leaf className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="truncate text-sm font-extrabold leading-tight text-slate-900">
+                  Control Verduras
+                </h1>
+                <p className="truncate text-[10px] font-medium text-slate-500">
+                  Timote · Valencia · LAN
+                </p>
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            title={sidebarCollapsed ? 'Expandir barra lateral' : 'Ocultar barra lateral'}
+            aria-label={sidebarCollapsed ? 'Expandir barra lateral' : 'Ocultar barra lateral'}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200/80 bg-white/60 text-slate-600 transition hover:bg-emerald-50 hover:text-emerald-700 dark:border-white/10 dark:bg-slate-800/60 dark:text-slate-300"
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="h-4 w-4" />
+            ) : (
+              <PanelLeftClose className="h-4 w-4" />
+            )}
+          </button>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3">
+        <nav className="flex-1 space-y-1.5 overflow-y-auto p-3">
           {desktopNavItems.map((item) => {
             const active = activeTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
+                title={sidebarCollapsed ? item.label : undefined}
                 onClick={() => setActiveTab(item.id)}
-                className={`flex w-full items-center gap-3 rounded-2xl border px-3.5 py-2.5 text-left text-sm transition ${
+                className={`flex w-full items-center rounded-2xl border py-2.5 text-sm transition ${
+                  sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3.5 text-left'
+                } ${
                   active
                     ? `${item.activeClass} font-bold shadow-2xs`
-                    : 'border-transparent text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    : 'border-transparent text-slate-600 hover:bg-slate-900/5 hover:text-slate-900 dark:hover:bg-white/5 dark:hover:text-slate-100'
                 }`}
               >
                 {item.icon}
-                <span>{item.label}</span>
+                {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
               </button>
             );
           })}
         </nav>
 
-        <div className="border-t border-slate-200 p-4 text-xs text-slate-500">
-          <p className="font-semibold text-slate-700">
-            {isElectron ? `Escritorio PC v${networkInfo?.version || '1.0.0'}` : 'Modo Web / Móvil'}
-          </p>
-          <p className="mt-0.5 text-[11px]">
-            {connectionStatus === 'connected'
-              ? `Sincronizado (${clientsCount} activos)`
-              : 'Datos guardados en local'}
-          </p>
+        <div
+          className={`border-t border-slate-200/70 p-3.5 text-xs text-slate-500 dark:border-white/10 ${
+            sidebarCollapsed ? 'text-center' : ''
+          }`}
+        >
+          {sidebarCollapsed ? (
+            <span
+              className="inline-block rounded-lg bg-emerald-500/15 px-2 py-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300"
+              title={
+                isElectron
+                  ? `Escritorio PC v${networkInfo?.version || '1.0.0'}`
+                  : 'Modo Web / Móvil'
+              }
+            >
+              PC
+            </span>
+          ) : (
+            <>
+              <p className="font-semibold text-slate-700">
+                {isElectron
+                  ? `Escritorio PC v${networkInfo?.version || '1.0.0'}`
+                  : 'Modo Web / Móvil'}
+              </p>
+              <p className="mt-0.5 text-[11px]">
+                {connectionStatus === 'connected'
+                  ? `Sincronizado (${clientsCount} activos)`
+                  : 'Datos guardados en local'}
+              </p>
+            </>
+          )}
         </div>
       </aside>
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top App Bar */}
-        <header className="safe-top sticky top-0 z-30 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-4 py-3 backdrop-blur-md md:px-6">
+        {/* Top Glass Header */}
+        <header className="glass-header safe-top sticky top-0 z-30 flex flex-wrap items-center justify-between gap-2 px-4 py-3 md:px-6">
           {/* Mobile Brand (hidden on desktop since sidebar shows it) */}
           <button
             type="button"
@@ -867,13 +906,10 @@ export function App() {
             {activeTab === 'catalogo' && (
               <CatalogView
                 products={products}
-                movements={movements}
                 costHistory={costHistory}
                 onAddProduct={handleAddProduct}
                 onDeleteProduct={handleDeleteProduct}
-                onResetCatalog={handleResetCatalog}
                 onOpenCostHistory={setCostModalProduct}
-                onRestoreBackup={handleRestoreBackup}
                 onNotify={showToast}
               />
             )}
@@ -907,7 +943,7 @@ export function App() {
         </main>
 
         {/* Mobile Bottom Navigation Bar (hidden on desktop md+) */}
-        <nav className="safe-bottom fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 bg-white/95 px-2 pt-1.5 backdrop-blur-md md:hidden">
+        <nav className="glass-header safe-bottom fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200/70 px-2 pt-1.5 md:hidden">
           <div className="mx-auto grid max-w-md grid-cols-5 gap-1">
             {mobileNavItems.map((item) => {
               const isActive =
