@@ -11,6 +11,7 @@ let lanServerHandle = null;
 let tray = null;
 let forceQuit = false;
 let isShuttingDown = false;
+let isInstallingUpdate = false;
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -354,13 +355,20 @@ app.whenReady().then(async () => {
     if (app.isPackaged) {
       forceQuit = true;
       isShuttingDown = true;
+      isInstallingUpdate = true;
       destroyTray();
       await stopLanServerFast();
       for (const win of BrowserWindow.getAllWindows()) {
         win.removeAllListeners('close');
+        win.hide();
       }
       setImmediate(() => {
-        autoUpdater.quitAndInstall(false, true);
+        autoUpdater.quitAndInstall(true, true);
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) {
+            win.destroy();
+          }
+        }
       });
     }
   });
@@ -392,6 +400,9 @@ app.on('before-quit', (event) => {
 });
 
 app.on('window-all-closed', () => {
+  if (isInstallingUpdate) {
+    return;
+  }
   const cfg = loadConfig();
   if (!forceQuit && cfg.role === 'host' && cfg.minimizeToTray !== false) {
     return;

@@ -1,7 +1,7 @@
 {
   "name": "mercado-verduras",
   "private": true,
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Control de inventario, merma y recepción de verduras en red LAN",
   "author": "lperezescalona95-lab",
   "main": "electron/main.cjs",
