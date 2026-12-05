@@ -1,7 +1,7 @@
 {
   "name": "mercado-verduras",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Control de inventario, merma y recepción de verduras en red LAN",
   "author": "lperezescalona95-lab",
   "main": "electron/main.cjs",
@@ -75,6 +75,7 @@
       "signAndEditExecutable": false
     },
     "nsis": {
+      "include": "build/installer.nsh",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
