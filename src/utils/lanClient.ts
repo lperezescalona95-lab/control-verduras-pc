@@ -1,4 +1,13 @@
-import type { CostRecord, LanAppState, LanConfig, Movement, Product, UnitType } from '../types';
+import type {
+  ConnectedLanUser,
+  CostRecord,
+  LanAppState,
+  LanConfig,
+  Movement,
+  Product,
+  ProductCategory,
+  UnitType,
+} from '../types';
 
 export type LanConnectionStatus = 'local' | 'connecting' | 'connected' | 'reconnecting';
 
@@ -173,6 +182,22 @@ export async function apiAddProduct(baseUrl: string, product: Product): Promise<
   });
 }
 
+export async function apiUpdateProduct(
+  baseUrl: string,
+  id: string,
+  patch: {
+    name?: string;
+    category?: ProductCategory;
+    defaultUnit?: UnitType;
+    utilityPercent?: number | null;
+  }
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/products/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+}
+
 export async function apiDeleteProduct(baseUrl: string, id: string): Promise<LanAppState> {
   return requestJson<LanAppState>(`${baseUrl}/api/products/${encodeURIComponent(id)}`, {
     method: 'DELETE',
@@ -196,19 +221,49 @@ export async function apiRestoreBackup(
   });
 }
 
+export interface LanClientIdentity {
+  name: string;
+  role: 'host' | 'client' | 'web';
+  hostName?: string;
+}
+
+export interface LanWebSocketHandle {
+  disconnect: () => void;
+  sendIdentity: (identity: LanClientIdentity) => void;
+}
+
 export function connectLanWebSocket(
   baseUrl: string,
   callbacks: {
     onState: (state: LanAppState) => void;
     onStatusChange: (status: LanConnectionStatus) => void;
     onClientsCount?: (count: number) => void;
+    onClientsChange?: (users: ConnectedLanUser[]) => void;
+    identity?: LanClientIdentity;
   }
-): () => void {
+): LanWebSocketHandle {
   let closedByUser = false;
   let socket: WebSocket | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let currentIdentity: LanClientIdentity | undefined = callbacks.identity;
 
   const wsUrl = baseUrl.replace(/^http/i, 'ws') + '/ws';
+
+  function sendHello() {
+    if (!socket || socket.readyState !== WebSocket.OPEN || !currentIdentity) return;
+    try {
+      socket.send(
+        JSON.stringify({
+          type: 'hello',
+          name: currentIdentity.name,
+          role: currentIdentity.role,
+          hostName: currentIdentity.hostName,
+        })
+      );
+    } catch {
+      // ignore send errors
+    }
+  }
 
   function connect() {
     if (closedByUser) return;
@@ -223,6 +278,7 @@ export function connectLanWebSocket(
 
     socket.onopen = () => {
       callbacks.onStatusChange('connected');
+      sendHello();
     };
 
     socket.onmessage = (event) => {
@@ -230,8 +286,13 @@ export function connectLanWebSocket(
         const msg = JSON.parse(String(event.data));
         if (msg?.type === 'state' && msg.payload) {
           callbacks.onState(msg.payload);
-        } else if (msg?.type === 'clients' && typeof msg.count === 'number') {
-          callbacks.onClientsCount?.(msg.count);
+        } else if (msg?.type === 'clients') {
+          if (typeof msg.count === 'number') {
+            callbacks.onClientsCount?.(msg.count);
+          }
+          if (Array.isArray(msg.users)) {
+            callbacks.onClientsChange?.(msg.users);
+          }
         }
       } catch {
         // ignore malformed message
@@ -260,15 +321,21 @@ export function connectLanWebSocket(
 
   connect();
 
-  return () => {
-    closedByUser = true;
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    if (socket) {
-      try {
-        socket.close();
-      } catch {
-        // ignore
+  return {
+    sendIdentity: (identity: LanClientIdentity) => {
+      currentIdentity = identity;
+      sendHello();
+    },
+    disconnect: () => {
+      closedByUser = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (socket) {
+        try {
+          socket.close();
+        } catch {
+          // ignore
+        }
       }
-    }
+    },
   };
 }

@@ -10,9 +10,16 @@ import {
   RefreshCw,
   Server,
   User,
+  Users,
   Wifi,
 } from 'lucide-react';
-import type { LanConfig, LanRole, NetworkInfo, UpdateStatus } from '../types';
+import type {
+  ConnectedLanUser,
+  LanConfig,
+  LanRole,
+  NetworkInfo,
+  UpdateStatus,
+} from '../types';
 import { testLanConnection, type LanConnectionStatus } from '../utils/lanClient';
 
 interface LanSettingsViewProps {
@@ -21,6 +28,7 @@ interface LanSettingsViewProps {
   networkInfo: NetworkInfo | null;
   connectionStatus: LanConnectionStatus;
   clientsCount: number;
+  connectedUsers: ConnectedLanUser[];
   pendingQueueCount: number;
   isSyncingQueue: boolean;
   userName: string;
@@ -39,6 +47,7 @@ export const LanSettingsView: React.FC<LanSettingsViewProps> = ({
   networkInfo,
   connectionStatus,
   clientsCount,
+  connectedUsers,
   pendingQueueCount,
   isSyncingQueue,
   userName,
@@ -191,6 +200,70 @@ export const LanSettingsView: React.FC<LanSettingsViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Connected LAN Users card */}
+      {connectionStatus === 'connected' && (
+        <div className="glass-card rounded-2xl p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">
+              <Users className="h-4 w-4 text-emerald-700" />
+              Usuarios conectados en vivo
+            </div>
+            <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+              {connectedUsers.length > 0 ? connectedUsers.length : clientsCount}{' '}
+              {(connectedUsers.length > 0 ? connectedUsers.length : clientsCount) === 1
+                ? 'usuario'
+                : 'usuarios'}
+            </span>
+          </div>
+
+          {connectedUsers.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              Conectado a la red LAN ({clientsCount}{' '}
+              {clientsCount === 1 ? 'equipo activo' : 'equipos activos'}).
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {connectedUsers.map((u) => {
+                const roleLabel =
+                  u.role === 'host'
+                    ? 'PC Principal'
+                    : u.role === 'web'
+                      ? 'Web / Móvil'
+                      : 'Cliente PC';
+                const roleCls =
+                  u.role === 'host'
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                    : u.role === 'web'
+                      ? 'bg-purple-100 text-purple-800 border-purple-200'
+                      : 'bg-indigo-100 text-indigo-800 border-indigo-200';
+                return (
+                  <div
+                    key={u.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white/70 px-3 py-2.5 dark:border-white/10 dark:bg-slate-800/60"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]" />
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-bold text-slate-900">{u.name}</p>
+                        <p className="truncate text-[10px] text-slate-500">
+                          {u.ip || 'LAN'}
+                          {u.hostName ? ` · ${u.hostName}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${roleCls}`}
+                    >
+                      {roleLabel}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Offline Queue Banner (when client has pending mutations) */}
       {pendingQueueCount > 0 && (

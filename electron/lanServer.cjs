@@ -70,13 +70,33 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     socket.on('close', () => sockets.delete(socket));
   });
   const wss = new WebSocketServer({ server, path: '/ws' });
+  const connectedClients = new Map();
+  let clientSeq = 0;
+
+  function normalizeClientIp(rawIp) {
+    if (!rawIp) return '';
+    if (rawIp === '::1') return '127.0.0.1';
+    if (rawIp.startsWith('::ffff:')) return rawIp.slice(7);
+    return rawIp;
+  }
+
+  function getConnectedUsers() {
+    const users = [];
+    for (const [client, info] of connectedClients.entries()) {
+      if (client.readyState === 1) {
+        users.push(info);
+      }
+    }
+    users.sort((a, b) => {
+      if (a.role === 'host' && b.role !== 'host') return -1;
+      if (a.role !== 'host' && b.role === 'host') return 1;
+      return String(a.name || '').localeCompare(String(b.name || ''), 'es');
+    });
+    return users;
+  }
 
   function getClientsCount() {
-    let count = 0;
-    for (const client of wss.clients) {
-      if (client.readyState === 1) count += 1;
-    }
-    return count;
+    return getConnectedUsers().length;
   }
 
   function broadcast(messageObj) {
@@ -92,28 +112,66 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     broadcast({ type: 'state', payload: state });
   }
 
-  function broadcastClientsCount() {
-    broadcast({ type: 'clients', count: getClientsCount() });
+  function broadcastClientsInfo() {
+    const users = getConnectedUsers();
+    broadcast({ type: 'clients', count: users.length, users });
   }
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
+    clientSeq += 1;
+    const clientInfo = {
+      id: `lan-${Date.now()}-${clientSeq}`,
+      name: 'Conectando...',
+      role: 'client',
+      ip: normalizeClientIp(req?.socket?.remoteAddress),
+      connectedAt: new Date().toISOString(),
+    };
+    connectedClients.set(ws, clientInfo);
+
     ws.send(JSON.stringify({ type: 'state', payload: state }));
-    broadcastClientsCount();
+    broadcastClientsInfo();
+
+    ws.on('message', (data) => {
+      try {
+        const msg = JSON.parse(String(data));
+        if (msg && msg.type === 'hello') {
+          const current = connectedClients.get(ws);
+          if (!current) return;
+          const cleanName = typeof msg.name === 'string' ? msg.name.trim() : '';
+          const validRole = ['host', 'client', 'web'].includes(msg.role) ? msg.role : current.role;
+          const cleanHostName = typeof msg.hostName === 'string' && msg.hostName.trim()
+            ? msg.hostName.trim()
+            : current.hostName;
+          connectedClients.set(ws, {
+            ...current,
+            name: cleanName || 'Sin nombre',
+            role: validRole,
+            hostName: cleanHostName,
+          });
+          broadcastClientsInfo();
+        }
+      } catch {
+        // ignore malformed WS message
+      }
+    });
 
     ws.on('close', () => {
-      broadcastClientsCount();
+      connectedClients.delete(ws);
+      broadcastClientsInfo();
     });
   });
 
   // API endpoints
   app.get('/api/ping', (_req, res) => {
+    const connectedUsers = getConnectedUsers();
     res.json({
       ok: true,
       app: 'control-verduras',
       version: appVersion,
       hostName: os.hostname(),
       ips: getLocalIPv4Addresses(),
-      clientsCount: getClientsCount(),
+      clientsCount: connectedUsers.length,
+      connectedUsers,
     });
   });
 
@@ -222,6 +280,44 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       return res.status(409).json({ error: `"${product.name}" ya existe en tu lista.` });
     }
     state.products = [...state.products, product];
+    saveState();
+    broadcastState();
+    return res.json(state);
+  });
+
+  app.put('/api/products/:id', (req, res) => {
+    const { id } = req.params;
+    const { name, category, defaultUnit, utilityPercent } = req.body || {};
+    const index = state.products.findIndex((p) => p.id === id);
+    if (index === -1) {
+      return res.status(404).json({ error: 'Producto no encontrado' });
+    }
+
+    const current = state.products[index];
+    const updated = { ...current };
+
+    if (typeof name === 'string' && name.trim()) {
+      const cleanName = name.trim();
+      const duplicate = state.products.some(
+        (p) => p.id !== id && normalizeText(p.name) === normalizeText(cleanName)
+      );
+      if (duplicate) {
+        return res.status(409).json({ error: `"${cleanName}" ya existe en tu lista.` });
+      }
+      updated.name = cleanName;
+    }
+    if (category !== undefined) updated.category = category;
+    if (defaultUnit !== undefined) updated.defaultUnit = defaultUnit;
+    if (utilityPercent === null) {
+      delete updated.utilityPercent;
+    } else if (utilityPercent !== undefined) {
+      const num = Number(utilityPercent);
+      if (Number.isFinite(num) && num >= 0) {
+        updated.utilityPercent = Number(num.toFixed(2));
+      }
+    }
+
+    state.products[index] = updated;
     saveState();
     broadcastState();
     return res.json(state);

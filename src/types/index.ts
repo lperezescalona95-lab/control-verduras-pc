@@ -15,6 +15,16 @@ export interface Product {
   name: string;
   category: ProductCategory;
   defaultUnit: UnitType;
+  utilityPercent?: number;
+}
+
+export interface ConnectedLanUser {
+  id: string;
+  name: string;
+  role: 'host' | 'client' | 'web';
+  ip?: string;
+  hostName?: string;
+  connectedAt: string;
 }
 
 export interface CostRecord {
@@ -128,5 +138,17 @@ export type OfflineQueueAction =
       id: string;
       op: 'delete-product';
       productId: string;
+      createdAt: string;
+    }
+  | {
+      id: string;
+      op: 'update-product';
+      productId: string;
+      patch: {
+        name?: string;
+        category?: ProductCategory;
+        defaultUnit?: UnitType;
+        utilityPercent?: number | null;
+      };
       createdAt: string;
     };

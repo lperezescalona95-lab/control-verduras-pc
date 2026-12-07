@@ -17,6 +17,7 @@ import {
   User,
 } from 'lucide-react';
 import type {
+  ConnectedLanUser,
   CostRecord,
   LanAppState,
   LanConfig,
@@ -52,12 +53,15 @@ import {
   apiDeleteProduct,
   apiSeedProducts,
   apiUpdateMovement,
+  apiUpdateProduct,
   buildLanBaseUrl,
   connectLanWebSocket,
   detectWebLanOrigin,
   fetchLanState,
   LanApiError,
+  type LanClientIdentity,
   type LanConnectionStatus,
+  type LanWebSocketHandle,
 } from './utils/lanClient';
 import {
   enqueueOfflineAction,
@@ -121,6 +125,8 @@ export function App() {
   const [lanBaseUrl, setLanBaseUrl] = useState<string | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<LanConnectionStatus>('local');
   const [clientsCount, setClientsCount] = useState<number>(1);
+  const [connectedUsers, setConnectedUsers] = useState<ConnectedLanUser[]>([]);
+  const lanWsRef = useRef<LanWebSocketHandle | null>(null);
   const [pendingQueueCount, setPendingQueueCount] = useState<number>(
     () => loadOfflineQueue().length
   );
@@ -135,6 +141,16 @@ export function App() {
       return '';
     }
   });
+
+  const currentLanIdentity = useMemo<LanClientIdentity>(
+    () => ({
+      name: userName.trim() || 'Sin nombre',
+      role: isElectron ? (lanConfig?.role ?? 'host') : 'web',
+      hostName: networkInfo?.hostName,
+    }),
+    [userName, isElectron, lanConfig?.role, networkInfo?.hostName]
+  );
+  const identityRef = useRef<LanClientIdentity>(currentLanIdentity);
 
   // Entry Modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -281,6 +297,8 @@ export function App() {
   useEffect(() => {
     if (!lanBaseUrl) {
       setConnectionStatus('local');
+      setConnectedUsers([]);
+      lanWsRef.current = null;
       return;
     }
 
@@ -306,7 +324,8 @@ export function App() {
         }
       });
 
-    const disconnect = connectLanWebSocket(lanBaseUrl, {
+    const wsHandle = connectLanWebSocket(lanBaseUrl, {
+      identity: identityRef.current,
       onState: (state) => {
         if (cancelled) return;
         if (loadOfflineQueue().length === 0) {
@@ -319,13 +338,24 @@ export function App() {
       onClientsCount: (count) => {
         if (!cancelled) setClientsCount(count);
       },
+      onClientsChange: (users) => {
+        if (!cancelled) setConnectedUsers(users);
+      },
     });
+    lanWsRef.current = wsHandle;
 
     return () => {
       cancelled = true;
-      disconnect();
+      lanWsRef.current = null;
+      wsHandle.disconnect();
     };
   }, [lanBaseUrl, applyLanState, syncPendingQueue]);
+
+  // Send live identity update over WebSocket when userName / role changes
+  useEffect(() => {
+    identityRef.current = currentLanIdentity;
+    lanWsRef.current?.sendIdentity(currentLanIdentity);
+  }, [currentLanIdentity]);
 
   // Auto-flush offline queue whenever LAN reconnects
   useEffect(() => {
@@ -660,6 +690,51 @@ export function App() {
       return;
     }
     setProducts((prev) => [...prev, product]);
+  };
+
+  const handleUpdateProduct = async (
+    id: string,
+    patch: { utilityPercent?: number | null }
+  ) => {
+    const applyLocalPatch = (list: Product[]) =>
+      list.map((p) => {
+        if (p.id !== id) return p;
+        if (patch.utilityPercent === null) {
+          const { utilityPercent: _removed, ...rest } = p;
+          return rest;
+        }
+        if (patch.utilityPercent !== undefined) {
+          return { ...p, utilityPercent: patch.utilityPercent };
+        }
+        return p;
+      });
+
+    if (lanBaseUrl) {
+      try {
+        const nextState = await apiUpdateProduct(lanBaseUrl, id, patch);
+        applyLanState(nextState);
+      } catch (err) {
+        if (err instanceof LanApiError) {
+          showToast(err.message, 'error');
+          return;
+        }
+        setProducts(applyLocalPatch);
+        const nextQueue = enqueueOfflineAction({
+          id: generateId(),
+          op: 'update-product',
+          productId: id,
+          patch,
+          createdAt: new Date().toISOString(),
+        });
+        setPendingQueueCount(nextQueue.length);
+        showToast(
+          `Utilidad guardada offline (${nextQueue.length} pendiente${nextQueue.length === 1 ? '' : 's'}).`
+        );
+      }
+      return;
+    }
+
+    setProducts(applyLocalPatch);
   };
 
   const handleDeleteProduct = async (id: string) => {
@@ -1075,7 +1150,12 @@ export function App() {
                 )}
 
                 {activeTab === 'excel' && (
-                  <ExportView movements={movements} onNotify={showToast} />
+                  <ExportView
+                    movements={movements}
+                    products={products}
+                    costHistory={costHistory}
+                    onNotify={showToast}
+                  />
                 )}
 
                 {activeTab === 'catalogo' && (
@@ -1083,6 +1163,7 @@ export function App() {
                     products={products}
                     costHistory={costHistory}
                     onAddProduct={handleAddProduct}
+                    onUpdateProduct={handleUpdateProduct}
                     onDeleteProduct={handleDeleteProduct}
                     onOpenCostHistory={setCostModalProduct}
                     onNotify={showToast}
@@ -1105,6 +1186,7 @@ export function App() {
                     networkInfo={networkInfo}
                     connectionStatus={connectionStatus}
                     clientsCount={clientsCount}
+                    connectedUsers={connectedUsers}
                     pendingQueueCount={pendingQueueCount}
                     isSyncingQueue={isSyncingQueue}
                     userName={userName}

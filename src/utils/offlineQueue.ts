@@ -7,6 +7,7 @@ import {
   apiDeleteMovement,
   apiDeleteProduct,
   apiUpdateMovement,
+  apiUpdateProduct,
   LanApiError,
 } from './lanClient';
 
@@ -50,6 +51,8 @@ async function replayAction(baseUrl: string, action: OfflineQueueAction): Promis
       return apiAddProduct(baseUrl, action.product);
     case 'delete-product':
       return apiDeleteProduct(baseUrl, action.productId);
+    case 'update-product':
+      return apiUpdateProduct(baseUrl, action.productId, action.patch);
   }
 }
 
