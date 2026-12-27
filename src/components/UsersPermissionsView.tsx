@@ -37,40 +37,109 @@ interface UsersPermissionsViewProps {
   onNotify: (message: string, variant?: 'success' | 'error') => void;
 }
 
-const PERMISSION_LABELS: { key: keyof UserPermissions; label: string }[] = [
-  { key: 'merma', label: 'Cargar Merma' },
-  { key: 'recepcion', label: 'Recepción' },
-  { key: 'excel', label: 'Exportar Excel' },
-  { key: 'comparacion', label: 'Comparar Precios' },
-  { key: 'carne', label: 'Cuadre de Carne' },
-  { key: 'ventas', label: 'Registro de Ventas' },
-  { key: 'catalogo', label: 'Catálogo y Costos' },
-  { key: 'actualizarData', label: 'Actualizar Data' },
-  { key: 'usuarios', label: 'Gestionar Usuarios' },
+const PERMISSION_GROUPS: {
+  title: string;
+  items: { key: keyof UserPermissions; label: string }[];
+}[] = [
+  {
+    title: 'Ventanas principales',
+    items: [
+      { key: 'inicio', label: 'Inicio (Panel Principal)' },
+      { key: 'comparacion', label: 'Comparar Precios' },
+      { key: 'carne', label: 'Cuadre de Carne' },
+      { key: 'ventas', label: 'Registro de Ventas' },
+      { key: 'efectivo', label: 'Control de Efectivo' },
+      { key: 'red', label: 'Red LAN' },
+    ],
+  },
+  {
+    title: 'Submenú Control Verduras',
+    items: [
+      { key: 'verdurasResumen', label: 'Resumen Verduras' },
+      { key: 'merma', label: 'Cargar Merma' },
+      { key: 'recepcion', label: 'Recepción' },
+      { key: 'excel', label: 'Exportar Excel' },
+      { key: 'historial', label: 'Historial y PDF' },
+      { key: 'catalogo', label: 'Lista y Costos' },
+    ],
+  },
+  {
+    title: 'Administración (Servidor)',
+    items: [
+      { key: 'actualizarData', label: 'Actualizar Data' },
+      { key: 'usuarios', label: 'Usuarios y Permisos' },
+    ],
+  },
 ];
 
+const PERMISSION_LABELS = PERMISSION_GROUPS.flatMap((g) => g.items);
+
 const DEFAULT_OP_PERMS: UserPermissions = {
+  inicio: true,
+  verdurasResumen: true,
   merma: true,
   recepcion: true,
   excel: true,
-  comparacion: true,
-  carne: true,
-  ventas: true,
+  historial: true,
   catalogo: true,
-  actualizarData: false,
+  comparacion: true,
+  carne: false,
+  ventas: false,
+  efectivo: false,
   usuarios: false,
+  red: true,
+  actualizarData: false,
 };
 
 const ALL_ADMIN_PERMS: UserPermissions = {
+  inicio: true,
+  verdurasResumen: true,
   merma: true,
   recepcion: true,
   excel: true,
+  historial: true,
+  catalogo: true,
   comparacion: true,
   carne: true,
   ventas: true,
-  catalogo: true,
-  actualizarData: true,
+  efectivo: true,
   usuarios: true,
+  red: true,
+  actualizarData: true,
+};
+
+const ONLY_VERDURAS_PERMS: UserPermissions = {
+  inicio: true,
+  verdurasResumen: true,
+  merma: true,
+  recepcion: true,
+  excel: true,
+  historial: true,
+  catalogo: true,
+  comparacion: false,
+  carne: false,
+  ventas: false,
+  efectivo: false,
+  usuarios: false,
+  red: true,
+  actualizarData: false,
+};
+
+const ONLY_CARNE_PERMS: UserPermissions = {
+  inicio: true,
+  verdurasResumen: false,
+  merma: false,
+  recepcion: false,
+  excel: false,
+  historial: false,
+  catalogo: false,
+  comparacion: false,
+  carne: true,
+  ventas: false,
+  efectivo: false,
+  usuarios: false,
+  red: true,
+  actualizarData: false,
 };
 
 export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
@@ -313,26 +382,60 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
             </div>
           </div>
 
-          <div>
-            <p className="mb-2 text-[11px] font-bold text-slate-600">Permisos del usuario</p>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {PERMISSION_LABELS.map((item) => (
-                <label
-                  key={item.key}
-                  className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] font-bold text-slate-600">
+                Ventanas visibles para este usuario
+              </p>
+              <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setPerms({ ...ALL_ADMIN_PERMS })}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 hover:bg-slate-50"
                 >
-                  <input
-                    type="checkbox"
-                    checked={Boolean(perms[item.key])}
-                    onChange={(e) =>
-                      setPerms((prev) => ({ ...prev, [item.key]: e.target.checked }))
-                    }
-                    className="h-4 w-4 accent-emerald-700"
-                  />
-                  {item.label}
-                </label>
-              ))}
+                  Todas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPerms({ ...ONLY_VERDURAS_PERMS })}
+                  className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-emerald-800 hover:bg-emerald-100"
+                >
+                  Solo Verduras
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPerms({ ...ONLY_CARNE_PERMS })}
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-rose-800 hover:bg-rose-100"
+                >
+                  Solo Carne
+                </button>
+              </div>
             </div>
+            {PERMISSION_GROUPS.map((group) => (
+              <div key={group.title} className="space-y-1.5">
+                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                  {group.title}
+                </p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {group.items.map((item) => (
+                    <label
+                      key={item.key}
+                      className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(perms[item.key])}
+                        onChange={(e) =>
+                          setPerms((prev) => ({ ...prev, [item.key]: e.target.checked }))
+                        }
+                        className="h-4 w-4 accent-emerald-700"
+                      />
+                      {item.label}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
 
           <div className="flex justify-end gap-2">
@@ -476,22 +579,57 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    {PERMISSION_LABELS.map((item) => (
-                      <label
-                        key={item.key}
-                        className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap gap-1.5 text-[10px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setEditPerms({ ...ALL_ADMIN_PERMS })}
+                        className="rounded-lg border border-slate-200 bg-white px-2 py-1 hover:bg-slate-50"
                       >
-                        <input
-                          type="checkbox"
-                          checked={Boolean(editPerms[item.key])}
-                          onChange={(e) =>
-                            setEditPerms((prev) => ({ ...prev, [item.key]: e.target.checked }))
-                          }
-                          className="h-4 w-4 accent-emerald-700"
-                        />
-                        {item.label}
-                      </label>
+                        Todas
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditPerms({ ...ONLY_VERDURAS_PERMS })}
+                        className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-emerald-800 hover:bg-emerald-100"
+                      >
+                        Solo Verduras
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditPerms({ ...ONLY_CARNE_PERMS })}
+                        className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-rose-800 hover:bg-rose-100"
+                      >
+                        Solo Carne
+                      </button>
+                    </div>
+                    {PERMISSION_GROUPS.map((group) => (
+                      <div key={group.title} className="space-y-1">
+                        <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                          {group.title}
+                        </p>
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                          {group.items.map((item) => (
+                            <label
+                              key={item.key}
+                              className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={Boolean(editPerms[item.key])}
+                                onChange={(e) =>
+                                  setEditPerms((prev) => ({
+                                    ...prev,
+                                    [item.key]: e.target.checked,
+                                  }))
+                                }
+                                className="h-4 w-4 accent-emerald-700"
+                              />
+                              {item.label}
+                            </label>
+                          ))}
+                        </div>
+                      </div>
                     ))}
                   </div>
 

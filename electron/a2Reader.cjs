@@ -201,9 +201,125 @@ function parseDbisamTable(filePath) {
   };
 }
 
+function readClientsMap(resolvedDir) {
+  const cliPath = findTableFile(resolvedDir, 'Sclientes');
+  const map = new Map();
+  if (!cliPath) return map;
+  try {
+    const tCli = parseDbisamTable(cliPath);
+    for (let r = 0; r < tCli.recordSlots; r += 1) {
+      if (tCli.isDeleted(r)) continue;
+      const code = tCli.readString(r, 'FC_CODIGO');
+      const desc = tCli.readString(r, 'FC_DESCRIPCION');
+      if (code && desc) map.set(code, desc);
+    }
+  } catch {
+    // opcional
+  }
+  return map;
+}
+
 function readSalesFromFolder(resolvedDir) {
   const salesPath = findTableFile(resolvedDir, 'SDetalleVenta');
   if (!salesPath) return null;
+
+  // Leer clientes y encabezados de operacion (opcionales)
+  const clientsMap = readClientsMap(resolvedDir);
+  const opPath = findTableFile(resolvedDir, 'SOperacionInv');
+  const opDocsMap = new Map();
+
+  if (opPath) {
+    const ob = fs.readFileSync(opPath);
+    const oFields = Object.create(null);
+    let oCount = 0;
+    let oLast = 0;
+    for (let i = 0; i < 200; i += 1) {
+      const off = 512 + i * 768;
+      if (off + 180 >= ob.length) break;
+      const nmLen = ob[off + 2];
+      if (nmLen === 0 || nmLen > 64) break;
+      const nm = ob.subarray(off + 3, off + 3 + nmLen).toString('ascii');
+      const fsize = ob.readUInt16LE(off + 166);
+      const fbuf = ob.readUInt16LE(off + 169);
+      const foff = ob.readUInt16LE(off + 172);
+      oFields[nm] = { size: fsize, bufSize: fbuf, offset: foff };
+      oCount += 1;
+      if (foff + fbuf > oLast) oLast = foff + fbuf;
+    }
+
+    const oAuto = oFields.FTI_AUTOINCREMENT;
+    const oTipo = oFields.FTI_TIPO;
+    const oSt = oFields.FTI_STATUS;
+    const oDoc = oFields.FTI_DOCUMENTO;
+    const oFecha = oFields.FTI_FECHAEMISION;
+    const oResp = oFields.FTI_RESPONSABLE;
+    const oPers = oFields.FTI_PERSONACONTACTO;
+    const oRif = oFields.FTI_RIFCLIENTE;
+    const oTot = oFields.FTI_TOTALNETO;
+
+    if (oAuto && oTipo && oSt && oLast > 0) {
+      const oStart = 512 + oCount * 768;
+      const oStride = Math.ceil(oLast / 8) * 8;
+      const oSlots = oStride > 0 ? Math.floor((ob.length - oStart) / oStride) : 0;
+
+      const readOStr = (base, f) => {
+        if (!f) return '';
+        const p = base + f.offset;
+        if (p + 1 >= ob.length || ob[p] === 0) return '';
+        const mx = Math.min(f.size, ob.length - (p + 1));
+        let l = 0;
+        while (l < mx && ob[p + 1 + l] !== 0) l += 1;
+        return decodeCp1252(ob, p + 1, p + 1 + l).trim();
+      };
+
+      for (let s = 0; s < oSlots; s += 1) {
+        const base = oStart + s * oStride;
+        if (ob[base] !== 0) continue;
+        if (ob[base + oAuto.offset] === 0 || ob[base + oTipo.offset] === 0 || ob[base + oSt.offset] === 0) continue;
+
+        const auto = ob.readInt32LE(base + oAuto.offset + 1);
+        const tipo = ob.readInt32LE(base + oTipo.offset + 1);
+        const st = ob.readInt32LE(base + oSt.offset + 1);
+        const isCaja = tipo === 11 && st === 1;
+        const isNota = tipo === 13 && st === 4;
+        if (!isCaja && !isNota) continue;
+
+        let dateIso = '';
+        if (oFecha && ob[base + oFecha.offset] !== 0) {
+          const rawMs = ob.readDoubleLE(base + oFecha.offset + 1);
+          if (Number.isFinite(rawMs) && rawMs >= 60_000_000_000_000 && rawMs <= 70_000_000_000_000) {
+            try {
+              dateIso = new Date(rawMs - 62135596800000).toISOString().slice(0, 10);
+            } catch {
+              dateIso = '';
+            }
+          }
+        }
+
+        const docNumber = readOStr(base, oDoc) || String(auto);
+        const clientCode = readOStr(base, oResp);
+        const contactName = readOStr(base, oPers);
+        const clientName = contactName || clientsMap.get(clientCode) || 'CONSUMIDOR FINAL';
+        const clientRif = readOStr(base, oRif);
+        const totalNetoRaw = oTot && ob[base + oTot.offset] !== 0 ? ob.readDoubleLE(base + oTot.offset + 1) : 0;
+        const totalNeto = Number.isFinite(totalNetoRaw) && totalNetoRaw >= 0 ? round2(totalNetoRaw) : 0;
+        const channel = isCaja ? 'caja' : 'nota';
+
+        opDocsMap.set(auto, {
+          key: `${channel}-${auto}`,
+          auto,
+          channel,
+          docNumber,
+          date: dateIso,
+          clientCode,
+          clientName,
+          clientRif,
+          totalNeto,
+          lines: [],
+        });
+      }
+    }
+  }
 
   // Lectura directa y rapida de SDetalleVenta (100% solo lectura)
   const buf = fs.readFileSync(salesPath);
@@ -230,6 +346,8 @@ function readSalesFromFolder(resolvedDir) {
   const fDate = fields.FDI_FECHAOPERACION;
   const fCode = fields.FDI_CODIGO;
   const fQty = fields.FDI_CANTIDAD;
+  const fOpAuto = fields.FDI_OPERACION_AUTOINCREMENT;
+  const fPrice = fields.FDI_PRECIODEVENTA;
 
   if (!fTipo || !fStatus || !fDate || !fCode || !fQty || lastEnd === 0) {
     return null;
@@ -301,6 +419,24 @@ function readSalesFromFolder(resolvedDir) {
       pair[1] += qty;
       notaRows += 1;
     }
+
+    // Vincular linea al documento de operacion (Factura o Nota de Entrega)
+    if (opDocsMap.size > 0 && fOpAuto && buf[base + fOpAuto.offset] !== 0) {
+      const opAuto = buf.readInt32LE(base + fOpAuto.offset + 1);
+      const doc = opDocsMap.get(opAuto);
+      if (doc) {
+        if (!doc.date) doc.date = isoDate;
+        const unitPriceRaw =
+          fPrice && buf[base + fPrice.offset] !== 0
+            ? buf.readDoubleLE(base + fPrice.offset + 1)
+            : 0;
+        const unitPrice =
+          Number.isFinite(unitPriceRaw) && unitPriceRaw >= 0 && unitPriceRaw < 1_000_000
+            ? round2(unitPriceRaw)
+            : 0;
+        doc.lines.push([code, Math.round(qty * 1000) / 1000, unitPrice]);
+      }
+    }
   }
 
   // Redondear a 3 decimales y convertir a objetos planos serializables
@@ -321,10 +457,17 @@ function readSalesFromFolder(resolvedDir) {
     cleanByDay[d] = dst;
   }
 
+  // Compactar documentos con lineas
+  const docs = opPath
+    ? Array.from(opDocsMap.values()).filter((d) => d.lines.length > 0 && d.date)
+    : null;
+
   return {
     byDay: cleanByDay,
+    docs,
     stats: {
       daysCount: dates.length,
+      docsCount: docs ? docs.length : 0,
       minDate: dates[0] || '',
       maxDate: dates[dates.length - 1] || '',
       cajaRows,

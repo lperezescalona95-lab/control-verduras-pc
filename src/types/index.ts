@@ -70,11 +70,78 @@ export interface A2ImportResult {
 
 export interface SalesHistoryMeta {
   totalDays: number;
+  totalDocs?: number;
   minDate: string;
   maxDate: string;
   importedAt: string;
   lastCajaRows: number;
   lastNotaRows: number;
+}
+
+export interface SalesClientSummary {
+  name: string;
+  rif: string;
+  count: number;
+  facturasCount: number;
+  notasCount: number;
+}
+
+export interface SalesDocSummary {
+  key: string;
+  channel: 'caja' | 'nota';
+  docNumber: string;
+  date: string;
+  clientName: string;
+  clientRif: string;
+  itemsCount: number;
+  totalQty: number;
+  totalUsd: number;
+}
+
+export interface SalesDocsTotals {
+  docsCount: number;
+  facturasCount: number;
+  notasCount: number;
+  totalQty: number;
+  totalUsd: number;
+}
+
+export interface SalesDocsResponse {
+  items: SalesDocSummary[];
+  total: number;
+  page: number;
+  totalPages: number;
+  limit: number;
+  totals: SalesDocsTotals;
+}
+
+export interface SalesDocLineDetail {
+  code: string;
+  name: string;
+  categoryName: string;
+  qty: number;
+  unitPrice: number;
+  subtotal: number;
+}
+
+export interface SalesDocDetail extends SalesDocSummary {
+  lines: SalesDocLineDetail[];
+}
+
+export interface CashMarket {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
+export interface CashMovement {
+  id: string;
+  marketId: string;
+  type: 'add' | 'sub';
+  amount: number;
+  reason: string;
+  createdBy?: string;
+  createdAt: string;
 }
 
 export interface SalesSummaryItem {
@@ -117,15 +184,20 @@ export interface SalesByCodeEntry {
 }
 
 export interface UserPermissions {
+  inicio: boolean;
+  verdurasResumen: boolean;
   merma: boolean;
   recepcion: boolean;
   excel: boolean;
+  historial: boolean;
+  catalogo: boolean;
   comparacion: boolean;
   carne: boolean;
   ventas: boolean;
-  catalogo: boolean;
-  actualizarData: boolean;
+  efectivo: boolean;
   usuarios: boolean;
+  red: boolean;
+  actualizarData: boolean;
 }
 
 export interface AppUser {
@@ -262,14 +334,16 @@ export interface Movement {
 
 export type TabId =
   | 'inicio'
+  | 'verduras_resumen'
   | 'merma'
   | 'recepcion'
   | 'excel'
+  | 'historial'
+  | 'catalogo'
   | 'comparacion'
   | 'carne'
   | 'ventas'
-  | 'catalogo'
-  | 'historial'
+  | 'efectivo'
   | 'usuarios'
   | 'red';
 
@@ -306,6 +380,8 @@ export interface LanAppState {
   priceComparisons?: PriceComparisonList[];
   meatReconciliations?: MeatReconciliation[];
   meatCutsCatalog?: MeatCutTemplate[];
+  cashMarkets?: CashMarket[];
+  cashMovements?: CashMovement[];
   security?: SecuritySettings;
   updatedAt?: string;
 }

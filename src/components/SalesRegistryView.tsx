@@ -5,6 +5,7 @@ import {
   ChevronRight,
   FileDown,
   FileSpreadsheet,
+  FileText,
   FolderSync,
   Loader2,
   ReceiptText,
@@ -13,12 +14,27 @@ import {
 } from 'lucide-react';
 import type {
   A2CatalogMeta,
+  SalesClientSummary,
+  SalesDocDetail,
+  SalesDocSummary,
+  SalesDocsTotals,
   SalesHistoryMeta,
   SalesSummaryItem,
   SalesSummaryTotals,
 } from '../types';
-import { apiGetSalesExport, apiGetSalesSummary } from '../utils/lanClient';
-import { exportSalesToExcel, exportSalesToPdf } from '../utils/salesExport';
+import {
+  apiGetSalesClients,
+  apiGetSalesDocDetail,
+  apiGetSalesDocs,
+  apiGetSalesExport,
+  apiGetSalesSummary,
+} from '../utils/lanClient';
+import {
+  exportSalesDocToExcel,
+  exportSalesDocToPdf,
+  exportSalesToExcel,
+  exportSalesToPdf,
+} from '../utils/salesExport';
 import { formatCost, formatDateDisplay, formatQuantity } from '../utils/storage';
 
 interface SalesRegistryViewProps {
@@ -49,14 +65,19 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
   onOpenDataSync,
   onNotify,
 }) => {
+  const [viewMode, setViewMode] = useState<'productos' | 'documentos'>('productos');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [channel, setChannel] = useState<'all' | 'caja' | 'nota'>('all');
   const [category, setCategory] = useState('all');
+  const [selectedClient, setSelectedClient] = useState('all');
+  const [clients, setClients] = useState<SalesClientSummary[]>([]);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [page, setPage] = useState(1);
 
+  // Estado vista Por Producto
   const [items, setItems] = useState<SalesSummaryItem[]>([]);
   const [totals, setTotals] = useState<SalesSummaryTotals>({
     productsCount: 0,
@@ -65,21 +86,44 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
     totalQty: 0,
     estimatedUsd: 0,
   });
+
+  // Estado vista Por Facturas / Notas
+  const [docs, setDocs] = useState<SalesDocSummary[]>([]);
+  const [docsTotals, setDocsTotals] = useState<SalesDocsTotals>({
+    docsCount: 0,
+    facturasCount: 0,
+    notasCount: 0,
+    totalQty: 0,
+    totalUsd: 0,
+  });
+  const [docDetail, setDocDetail] = useState<SalesDocDetail | null>(null);
+  const [loadingDocDetail, setLoadingDocDetail] = useState(false);
+
   const [totalRows, setTotalRows] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
 
-  // Inicializar fechas con los ultimos 7 dias disponibles
   useEffect(() => {
     if (!salesMeta?.maxDate) return;
     if (!endDate) {
       const end = salesMeta.maxDate;
       const startCand = subtractDaysISO(end, 6);
       setEndDate(end);
-      setStartDate(salesMeta.minDate && startCand < salesMeta.minDate ? salesMeta.minDate : startCand);
+      setStartDate(
+        salesMeta.minDate && startCand < salesMeta.minDate ? salesMeta.minDate : startCand
+      );
     }
   }, [salesMeta?.maxDate, salesMeta?.minDate, endDate]);
+
+  useEffect(() => {
+    if (!lanBaseUrl || !salesMeta?.totalDays) return;
+    apiGetSalesClients(lanBaseUrl)
+      .then((res) => setClients(Array.isArray(res) ? res : []))
+      .catch(() => {
+        // opcional
+      });
+  }, [lanBaseUrl, salesMeta?.totalDays, salesVersion]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -89,7 +133,9 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
     return () => clearTimeout(t);
   }, [searchQuery]);
 
+  // Fetch Por Producto
   useEffect(() => {
+    if (viewMode !== 'productos') return;
     if (!lanBaseUrl || !salesMeta || !salesMeta.totalDays) {
       setItems([]);
       setTotalRows(0);
@@ -106,6 +152,7 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
         endDate,
         channel,
         category,
+        client: selectedClient,
         q: debouncedQuery,
         page,
         limit: PAGE_SIZE,
@@ -135,7 +182,82 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
       });
 
     return () => controller.abort();
-  }, [lanBaseUrl, salesMeta, salesVersion, startDate, endDate, channel, category, debouncedQuery, page, onNotify]);
+  }, [
+    viewMode,
+    lanBaseUrl,
+    salesMeta,
+    salesVersion,
+    startDate,
+    endDate,
+    channel,
+    category,
+    selectedClient,
+    debouncedQuery,
+    page,
+    onNotify,
+  ]);
+
+  // Fetch Por Facturas y Notas
+  useEffect(() => {
+    if (viewMode !== 'documentos') return;
+    if (!lanBaseUrl || !salesMeta || !salesMeta.totalDays) {
+      setDocs([]);
+      setTotalRows(0);
+      setTotalPages(1);
+      return;
+    }
+
+    const controller = new AbortController();
+    setLoading(true);
+    apiGetSalesDocs(
+      lanBaseUrl,
+      {
+        startDate,
+        endDate,
+        channel,
+        client: selectedClient,
+        q: debouncedQuery,
+        page,
+        limit: PAGE_SIZE,
+      },
+      controller.signal
+    )
+      .then((res) => {
+        setDocs(res.items || []);
+        setDocsTotals(
+          res.totals || {
+            docsCount: 0,
+            facturasCount: 0,
+            notasCount: 0,
+            totalQty: 0,
+            totalUsd: 0,
+          }
+        );
+        setTotalRows(res.total || 0);
+        setTotalPages(res.totalPages || 1);
+      })
+      .catch((err) => {
+        if (err?.name === 'AbortError') return;
+        onNotify('No se pudieron cargar las facturas y notas.', 'error');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [
+    viewMode,
+    lanBaseUrl,
+    salesMeta,
+    salesVersion,
+    startDate,
+    endDate,
+    channel,
+    selectedClient,
+    debouncedQuery,
+    page,
+    onNotify,
+  ]);
 
   const setQuickRange = (days: number | 'all') => {
     if (!salesMeta?.maxDate) return;
@@ -146,12 +268,27 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
       const end = salesMeta.maxDate;
       const startCand = subtractDaysISO(end, days - 1);
       setEndDate(end);
-      setStartDate(salesMeta.minDate && startCand < salesMeta.minDate ? salesMeta.minDate : startCand);
+      setStartDate(
+        salesMeta.minDate && startCand < salesMeta.minDate ? salesMeta.minDate : startCand
+      );
     }
     setPage(1);
   };
 
-  const handleExport = async (kind: 'pdf' | 'excel') => {
+  const handleOpenDoc = async (docSummary: SalesDocSummary) => {
+    if (!lanBaseUrl) return;
+    setLoadingDocDetail(true);
+    try {
+      const detail = await apiGetSalesDocDetail(lanBaseUrl, docSummary.key);
+      setDocDetail(detail);
+    } catch {
+      onNotify('No se pudo abrir el detalle del documento.', 'error');
+    } finally {
+      setLoadingDocDetail(false);
+    }
+  };
+
+  const handleExportSummary = async (kind: 'pdf' | 'excel') => {
     if (!lanBaseUrl || !salesMeta) return;
     setExporting(true);
     try {
@@ -160,6 +297,7 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
         endDate,
         channel,
         category,
+        client: selectedClient,
         q: debouncedQuery,
       });
       if (!data.items || data.items.length === 0) {
@@ -204,7 +342,7 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
             Registro de Ventas
           </h2>
           <p className="text-xs text-slate-500">
-            Historial diario sin duplicados (Caja + Notas de Entrega) · 50 productos por página
+            Historial permanente sin duplicados · nombres conservados · 50 por página
           </p>
         </div>
 
@@ -212,7 +350,10 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
           {salesMeta && salesMeta.totalDays > 0 && (
             <span className="flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-3 py-1.5 text-[11px] font-bold text-sky-800 dark:border-sky-500/30 dark:bg-sky-950/40 dark:text-sky-300">
               <Calendar className="h-3.5 w-3.5" />
-              {salesMeta.totalDays} días ({formatDateDisplay(salesMeta.minDate)} – {formatDateDisplay(salesMeta.maxDate)})
+              {salesMeta.totalDays} días
+              {salesMeta.totalDocs
+                ? ` · ${salesMeta.totalDocs.toLocaleString('es-VE')} docs`
+                : ''}
             </span>
           )}
           {canUpdateData && (
@@ -226,6 +367,40 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
             </button>
           )}
         </div>
+      </div>
+
+      {/* Mode Switcher */}
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            setViewMode('productos');
+            setPage(1);
+          }}
+          className={`flex items-center gap-2 rounded-2xl border px-4 py-2 text-xs font-bold transition ${
+            viewMode === 'productos'
+              ? 'border-sky-700 bg-sky-700 text-white shadow-xs'
+              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200'
+          }`}
+        >
+          <ReceiptText className="h-4 w-4" />
+          Por Producto
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setViewMode('documentos');
+            setPage(1);
+          }}
+          className={`flex items-center gap-2 rounded-2xl border px-4 py-2 text-xs font-bold transition ${
+            viewMode === 'documentos'
+              ? 'border-sky-700 bg-sky-700 text-white shadow-xs'
+              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200'
+          }`}
+        >
+          <FileText className="h-4 w-4" />
+          Por Facturas y Notas de Entrega
+        </button>
       </div>
 
       {/* Filters Card */}
@@ -286,13 +461,17 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[210px] flex-1">
+          <div className="relative min-w-[200px] flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar producto o código..."
+              placeholder={
+                viewMode === 'documentos'
+                  ? 'Buscar N° factura/nota, cliente, RIF o producto...'
+                  : 'Buscar producto o código...'
+              }
               className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-8 text-xs font-medium outline-none focus:border-emerald-600 dark:border-white/10 dark:bg-slate-800"
             />
             {searchQuery && (
@@ -310,7 +489,7 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
             {(
               [
                 ['all', 'Todos'],
-                ['caja', 'Solo Caja'],
+                ['caja', 'Facturas / Caja'],
                 ['nota', 'Notas Entrega'],
               ] as const
             ).map(([key, label]) => (
@@ -332,14 +511,32 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
             ))}
           </div>
 
-          {a2Meta?.categories && (
+          {clients.length > 0 && (
+            <select
+              value={selectedClient}
+              onChange={(e) => {
+                setSelectedClient(e.target.value);
+                setPage(1);
+              }}
+              className="max-w-[230px] rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-bold text-slate-700 outline-none dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+            >
+              <option value="all">Todos los clientes / mercados</option>
+              {clients.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name} ({c.count})
+                </option>
+              ))}
+            </select>
+          )}
+
+          {viewMode === 'productos' && a2Meta?.categories && (
             <select
               value={category}
               onChange={(e) => {
                 setCategory(e.target.value);
                 setPage(1);
               }}
-              className="max-w-[200px] rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-bold text-slate-700 outline-none dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+              className="max-w-[190px] rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-bold text-slate-700 outline-none dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
             >
               <option value="all">Todas las categorías</option>
               {a2Meta.categories.map((cat) => (
@@ -353,69 +550,105 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
       </div>
 
       {/* KPIs */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        <div className="glass-card rounded-2xl p-3.5">
-          <p className="text-[11px] font-semibold text-slate-500">Productos</p>
-          <p className="mt-1 text-xl font-extrabold text-slate-900 dark:text-slate-100">
-            {totals.productsCount.toLocaleString('es-VE')}
-          </p>
+      {viewMode === 'productos' ? (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+          <div className="glass-card rounded-2xl p-3.5">
+            <p className="text-[11px] font-semibold text-slate-500">Productos</p>
+            <p className="mt-1 text-xl font-extrabold text-slate-900 dark:text-slate-100">
+              {totals.productsCount.toLocaleString('es-VE')}
+            </p>
+          </div>
+          <div className="glass-card rounded-2xl p-3.5">
+            <p className="text-[11px] font-semibold text-slate-500">Vendido en Caja</p>
+            <p className="mt-1 text-xl font-extrabold text-emerald-700 dark:text-emerald-300">
+              {formatQuantity(totals.cajaQty)}
+            </p>
+          </div>
+          <div className="glass-card rounded-2xl p-3.5">
+            <p className="text-[11px] font-semibold text-slate-500">Notas de Entrega</p>
+            <p className="mt-1 text-xl font-extrabold text-purple-700 dark:text-purple-300">
+              {formatQuantity(totals.notaQty)}
+            </p>
+          </div>
+          <div className="glass-card rounded-2xl p-3.5">
+            <p className="text-[11px] font-semibold text-slate-500">Total General</p>
+            <p className="mt-1 text-xl font-extrabold text-slate-900 dark:text-slate-100">
+              {formatQuantity(totals.totalQty)}
+            </p>
+          </div>
+          <div className="glass-card col-span-2 rounded-2xl p-3.5 lg:col-span-1">
+            <p className="text-[11px] font-semibold text-slate-500">Venta Est. ($)</p>
+            <p className="mt-1 text-xl font-extrabold text-sky-700 dark:text-sky-300">
+              {formatCost(totals.estimatedUsd)}
+            </p>
+          </div>
         </div>
-        <div className="glass-card rounded-2xl p-3.5">
-          <p className="text-[11px] font-semibold text-slate-500">Vendido en Caja</p>
-          <p className="mt-1 text-xl font-extrabold text-emerald-700 dark:text-emerald-300">
-            {formatQuantity(totals.cajaQty)}
-          </p>
+      ) : (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+          <div className="glass-card rounded-2xl p-3.5">
+            <p className="text-[11px] font-semibold text-slate-500">Total Docs</p>
+            <p className="mt-1 text-xl font-extrabold text-slate-900 dark:text-slate-100">
+              {docsTotals.docsCount.toLocaleString('es-VE')}
+            </p>
+          </div>
+          <div className="glass-card rounded-2xl p-3.5">
+            <p className="text-[11px] font-semibold text-slate-500">Facturas</p>
+            <p className="mt-1 text-xl font-extrabold text-emerald-700 dark:text-emerald-300">
+              {docsTotals.facturasCount.toLocaleString('es-VE')}
+            </p>
+          </div>
+          <div className="glass-card rounded-2xl p-3.5">
+            <p className="text-[11px] font-semibold text-slate-500">Notas Entrega</p>
+            <p className="mt-1 text-xl font-extrabold text-purple-700 dark:text-purple-300">
+              {docsTotals.notasCount.toLocaleString('es-VE')}
+            </p>
+          </div>
+          <div className="glass-card rounded-2xl p-3.5">
+            <p className="text-[11px] font-semibold text-slate-500">Total Cant.</p>
+            <p className="mt-1 text-xl font-extrabold text-slate-900 dark:text-slate-100">
+              {formatQuantity(docsTotals.totalQty)}
+            </p>
+          </div>
+          <div className="glass-card col-span-2 rounded-2xl p-3.5 lg:col-span-1">
+            <p className="text-[11px] font-semibold text-slate-500">Total ($)</p>
+            <p className="mt-1 text-xl font-extrabold text-sky-700 dark:text-sky-300">
+              {formatCost(docsTotals.totalUsd)}
+            </p>
+          </div>
         </div>
-        <div className="glass-card rounded-2xl p-3.5">
-          <p className="text-[11px] font-semibold text-slate-500">Notas de Entrega</p>
-          <p className="mt-1 text-xl font-extrabold text-purple-700 dark:text-purple-300">
-            {formatQuantity(totals.notaQty)}
-          </p>
-        </div>
-        <div className="glass-card rounded-2xl p-3.5">
-          <p className="text-[11px] font-semibold text-slate-500">Total General</p>
-          <p className="mt-1 text-xl font-extrabold text-slate-900 dark:text-slate-100">
-            {formatQuantity(totals.totalQty)}
-          </p>
-        </div>
-        <div className="glass-card col-span-2 rounded-2xl p-3.5 lg:col-span-1">
-          <p className="text-[11px] font-semibold text-slate-500">Venta Est. ($)</p>
-          <p className="mt-1 text-xl font-extrabold text-sky-700 dark:text-sky-300">
-            {formatCost(totals.estimatedUsd)}
-          </p>
-        </div>
-      </div>
+      )}
 
-      {/* Table + Pagination */}
+      {/* Main Table Card */}
       <div className="glass-card space-y-3 rounded-2xl p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-[11px] text-slate-500">
-            <span>
-              Mostrando <strong>{startIdx}</strong>–<strong>{endIdx}</strong> de{' '}
-              <strong>{totalRows.toLocaleString('es-VE')}</strong> productos
-            </span>
+          <div className="text-[11px] text-slate-500">
+            Mostrando <strong>{startIdx}</strong>–<strong>{endIdx}</strong> de{' '}
+            <strong>{totalRows.toLocaleString('es-VE')}</strong>{' '}
+            {viewMode === 'documentos' ? 'documentos' : 'productos'}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={exporting || totalRows === 0}
-              onClick={() => handleExport('pdf')}
-              className="flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-40"
-            >
-              <FileDown className="h-3.5 w-3.5" />
-              PDF
-            </button>
-            <button
-              type="button"
-              disabled={exporting || totalRows === 0}
-              onClick={() => handleExport('excel')}
-              className="flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5" />
-              Excel
-            </button>
-          </div>
+          {viewMode === 'productos' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={exporting || totalRows === 0}
+                onClick={() => handleExportSummary('pdf')}
+                className="flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-40"
+              >
+                <FileDown className="h-3.5 w-3.5" />
+                PDF
+              </button>
+              <button
+                type="button"
+                disabled={exporting || totalRows === 0}
+                onClick={() => handleExportSummary('excel')}
+                className="flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-40"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                Excel
+              </button>
+            </div>
+          )}
         </div>
 
         {!salesMeta || salesMeta.totalDays === 0 ? (
@@ -426,99 +659,291 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
             </p>
             <p className="mt-1 max-w-md text-xs text-slate-500">
               {canUpdateData
-                ? 'Copia el archivo SDetalleVenta junto a los de catálogo y precios, y pulsa "Actualizar data". Las ventas se guardan por día sin duplicarse.'
-                : 'Solicita al Servidor que actualice la data incluyendo el archivo de ventas.'}
+                ? 'Copia los archivos de ventas y operaciones junto a los de catálogo, y pulsa "Actualizar data".'
+                : 'Solicita al Servidor que actualice la data.'}
             </p>
           </div>
-        ) : (
-          <>
-            <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-white/10">
-              <table className="w-full min-w-[740px] text-left text-xs">
-                <thead className="bg-[#1e3a5f] text-[11px] font-bold text-white">
+        ) : viewMode === 'productos' ? (
+          <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-white/10">
+            <table className="w-full min-w-[740px] text-left text-xs">
+              <thead className="bg-[#1e3a5f] text-[11px] font-bold text-white">
+                <tr>
+                  <th className="px-3 py-2.5">Producto</th>
+                  <th className="px-3 py-2.5">Categoría</th>
+                  <th className="px-3 py-2.5 text-right">Caja</th>
+                  <th className="px-3 py-2.5 text-right">Notas Entrega</th>
+                  <th className="px-3 py-2.5 text-right">Total</th>
+                  <th className="px-3 py-2.5 text-right">Precio $</th>
+                  <th className="px-3 py-2.5 text-right">Venta Est. $</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 bg-white dark:divide-white/5 dark:bg-slate-900">
+                {loading ? (
                   <tr>
-                    <th className="px-3 py-2.5">Producto</th>
-                    <th className="px-3 py-2.5">Categoría</th>
-                    <th className="px-3 py-2.5 text-right">Caja</th>
-                    <th className="px-3 py-2.5 text-right">Notas Entrega</th>
-                    <th className="px-3 py-2.5 text-right">Total</th>
-                    <th className="px-3 py-2.5 text-right">Precio $</th>
-                    <th className="px-3 py-2.5 text-right">Venta Est. $</th>
+                    <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-500">
+                      <Loader2 className="mx-auto mb-1 h-4 w-4 animate-spin text-emerald-700" />
+                      Consultando ventas...
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 bg-white dark:divide-white/5 dark:bg-slate-900">
-                  {loading ? (
-                    <tr>
-                      <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-500">
-                        <Loader2 className="mx-auto mb-1 h-4 w-4 animate-spin text-emerald-700" />
-                        Consultando ventas...
+                ) : items.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-400">
+                      No se encontraron ventas en este rango o filtro.
+                    </td>
+                  </tr>
+                ) : (
+                  items.map((item) => (
+                    <tr key={item.code} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="px-3 py-2">
+                        <p className="font-bold text-slate-800 dark:text-slate-100">{item.name}</p>
+                        <p className="text-[10px] text-slate-400">Cód: {item.code}</p>
+                      </td>
+                      <td className="px-3 py-2 text-[11px] text-slate-500">{item.categoryName}</td>
+                      <td className="px-3 py-2 text-right tabular-nums text-emerald-700 dark:text-emerald-300">
+                        {formatQuantity(item.cajaQty)}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums text-purple-700 dark:text-purple-300">
+                        {formatQuantity(item.notaQty)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-extrabold tabular-nums text-slate-900 dark:text-slate-100">
+                        {formatQuantity(item.totalQty)}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums text-slate-600 dark:text-slate-300">
+                        {item.salePrice > 0 ? formatCost(item.salePrice) : '—'}
+                      </td>
+                      <td className="px-3 py-2 text-right font-bold tabular-nums text-sky-700 dark:text-sky-300">
+                        {item.estimatedUsd > 0 ? formatCost(item.estimatedUsd) : '—'}
                       </td>
                     </tr>
-                  ) : items.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-400">
-                        No se encontraron ventas en este rango o filtro.
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-white/10">
+            <table className="w-full min-w-[740px] text-left text-xs">
+              <thead className="bg-[#1e3a5f] text-[11px] font-bold text-white">
+                <tr>
+                  <th className="px-3 py-2.5">Fecha</th>
+                  <th className="px-3 py-2.5">Tipo</th>
+                  <th className="px-3 py-2.5">Documento</th>
+                  <th className="px-3 py-2.5">Cliente / Mercado destino</th>
+                  <th className="px-3 py-2.5 text-right">Ítems</th>
+                  <th className="px-3 py-2.5 text-right">Cant.</th>
+                  <th className="px-3 py-2.5 text-right">Total $</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 bg-white dark:divide-white/5 dark:bg-slate-900">
+                {loading ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-500">
+                      <Loader2 className="mx-auto mb-1 h-4 w-4 animate-spin text-emerald-700" />
+                      Consultando documentos...
+                    </td>
+                  </tr>
+                ) : docs.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-400">
+                      {salesMeta?.totalDocs
+                        ? 'No se encontraron facturas o notas con este filtro.'
+                        : 'No hay documentos cargados aún. Copia también el archivo SOperacionInv junto al resto y pulsa "Actualizar data".'}
+                    </td>
+                  </tr>
+                ) : (
+                  docs.map((d) => (
+                    <tr
+                      key={d.key}
+                      onClick={() => handleOpenDoc(d)}
+                      className="cursor-pointer transition hover:bg-sky-50/70 dark:hover:bg-sky-950/30"
+                    >
+                      <td className="px-3 py-2 font-semibold tabular-nums">
+                        {formatDateDisplay(d.date)}
+                      </td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                            d.channel === 'nota'
+                              ? 'bg-purple-100 text-purple-800'
+                              : 'bg-emerald-100 text-emerald-800'
+                          }`}
+                        >
+                          {d.channel === 'nota' ? 'Nota Entrega' : 'Factura'}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 font-extrabold text-slate-800 dark:text-slate-100">
+                        #{d.docNumber}
+                      </td>
+                      <td className="px-3 py-2">
+                        <p className="font-bold text-slate-800 dark:text-slate-100">
+                          {d.clientName}
+                        </p>
+                        {d.clientRif && (
+                          <p className="text-[10px] text-slate-400">{d.clientRif}</p>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums text-slate-600">
+                        {d.itemsCount}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums font-semibold">
+                        {formatQuantity(d.totalQty)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-extrabold tabular-nums text-sky-700 dark:text-sky-300">
+                        {formatCost(d.totalUsd)}
                       </td>
                     </tr>
-                  ) : (
-                    items.map((item) => (
-                      <tr key={item.code} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                        <td className="px-3 py-2">
-                          <p className="font-bold text-slate-800 dark:text-slate-100">
-                            {item.name}
-                          </p>
-                          <p className="text-[10px] text-slate-400">Cód: {item.code}</p>
-                        </td>
-                        <td className="px-3 py-2 text-[11px] text-slate-500">
-                          {item.categoryName}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-emerald-700 dark:text-emerald-300">
-                          {formatQuantity(item.cajaQty)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-purple-700 dark:text-purple-300">
-                          {formatQuantity(item.notaQty)}
-                        </td>
-                        <td className="px-3 py-2 text-right font-extrabold tabular-nums text-slate-900 dark:text-slate-100">
-                          {formatQuantity(item.totalQty)}
-                        </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-slate-600 dark:text-slate-300">
-                          {item.salePrice > 0 ? formatCost(item.salePrice) : '—'}
-                        </td>
-                        <td className="px-3 py-2 text-right font-bold tabular-nums text-sky-700 dark:text-sky-300">
-                          {item.estimatedUsd > 0 ? formatCost(item.estimatedUsd) : '—'}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
 
-            <div className="flex items-center justify-end gap-1.5 text-[11px]">
-              <button
-                type="button"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-                Anterior
-              </button>
-              <span className="px-2 font-bold text-slate-600 dark:text-slate-300">
-                Pág {page} de {totalPages}
-              </span>
-              <button
-                type="button"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
-              >
-                Siguiente
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </>
+        {salesMeta && salesMeta.totalDays > 0 && (
+          <div className="flex items-center justify-end gap-1.5 text-[11px]">
+            <button
+              type="button"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              Anterior
+            </button>
+            <span className="px-2 font-bold text-slate-600 dark:text-slate-300">
+              Pág {page} de {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={page >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+            >
+              Siguiente
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
         )}
       </div>
+
+      {/* Modal detalle de Factura / Nota de Entrega */}
+      {(loadingDocDetail || docDetail) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-3 backdrop-blur-xs md:p-6">
+          <div className="glass-card flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-white/10 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/10">
+              {docDetail ? (
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                        docDetail.channel === 'nota'
+                          ? 'bg-purple-100 text-purple-800'
+                          : 'bg-emerald-100 text-emerald-800'
+                      }`}
+                    >
+                      {docDetail.channel === 'nota' ? 'Nota de Entrega' : 'Factura'}
+                    </span>
+                    <h3 className="text-lg font-extrabold text-slate-900 dark:text-slate-100">
+                      #{docDetail.docNumber}
+                    </h3>
+                  </div>
+                  <p className="mt-1 text-xs font-bold text-slate-700 dark:text-slate-200">
+                    {docDetail.clientName}
+                    {docDetail.clientRif ? ` · ${docDetail.clientRif}` : ''}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Fecha: {formatDateDisplay(docDetail.date)} · {docDetail.itemsCount} productos · Total:{' '}
+                    <strong>{formatCost(docDetail.totalUsd)}</strong>
+                  </p>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-600">
+                  <Loader2 className="h-4 w-4 animate-spin text-emerald-700" />
+                  Cargando detalle...
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setDocDetail(null)}
+                className="rounded-xl p-2 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {docDetail && (
+              <>
+                <div className="flex-1 overflow-auto p-4">
+                  <table className="w-full min-w-[540px] text-left text-xs">
+                    <thead className="sticky top-0 bg-[#1e3a5f] text-[11px] font-bold text-white">
+                      <tr>
+                        <th className="px-3 py-2">Código</th>
+                        <th className="px-3 py-2">Producto</th>
+                        <th className="px-3 py-2 text-right">Cant.</th>
+                        <th className="px-3 py-2 text-right">Precio $</th>
+                        <th className="px-3 py-2 text-right">Subtotal $</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                      {docDetail.lines.map((l, idx) => (
+                        <tr key={`${l.code}-${idx}`}>
+                          <td className="px-3 py-2 text-[11px] text-slate-400">{l.code}</td>
+                          <td className="px-3 py-2">
+                            <p className="font-bold text-slate-800 dark:text-slate-100">{l.name}</p>
+                            <p className="text-[10px] text-slate-400">{l.categoryName}</p>
+                          </td>
+                          <td className="px-3 py-2 text-right font-semibold tabular-nums">
+                            {formatQuantity(l.qty)}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums text-slate-600">
+                            {l.unitPrice > 0 ? formatCost(l.unitPrice) : '—'}
+                          </td>
+                          <td className="px-3 py-2 text-right font-bold tabular-nums">
+                            {l.subtotal > 0 ? formatCost(l.subtotal) : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 px-5 py-3.5 dark:border-white/10">
+                  <p className="text-xs font-bold text-slate-600">
+                    Total unidades/kg: <strong>{formatQuantity(docDetail.totalQty)}</strong> · Total:{' '}
+                    <strong className="text-sky-700">{formatCost(docDetail.totalUsd)}</strong>
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportSalesDocToPdf(docDetail)
+                          .then((r) => onNotify(`PDF generado: ${r.fileName}`))
+                          .catch(() => onNotify('Error exportando PDF.', 'error'))
+                      }
+                      className="flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+                    >
+                      <FileDown className="h-3.5 w-3.5" />
+                      PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportSalesDocToExcel(docDetail)
+                          .then((r) => onNotify(`Excel generado: ${r.fileName}`))
+                          .catch(() => onNotify('Error exportando Excel.', 'error'))
+                      }
+                      className="flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800"
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5" />
+                      Excel
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

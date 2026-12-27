@@ -8,27 +8,37 @@ const cors = require('cors');
 const { WebSocketServer } = require('ws');
 
 const DEFAULT_ADMIN_PERMISSIONS = {
+  inicio: true,
+  verdurasResumen: true,
   merma: true,
   recepcion: true,
   excel: true,
+  historial: true,
+  catalogo: true,
   comparacion: true,
   carne: true,
   ventas: true,
-  catalogo: true,
-  actualizarData: true,
+  efectivo: true,
   usuarios: true,
+  red: true,
+  actualizarData: true,
 };
 
 const DEFAULT_OPERATOR_PERMISSIONS = {
+  inicio: true,
+  verdurasResumen: true,
   merma: true,
   recepcion: true,
   excel: true,
-  comparacion: true,
-  carne: true,
-  ventas: true,
+  historial: true,
   catalogo: true,
-  actualizarData: false,
+  comparacion: true,
+  carne: false,
+  ventas: false,
+  efectivo: false,
   usuarios: false,
+  red: true,
+  actualizarData: false,
 };
 
 function hashPassword(password) {
@@ -52,20 +62,25 @@ function verifyPasswordHash(password, salt, expectedHash) {
 function normalizePermissions(input, fallback = DEFAULT_OPERATOR_PERMISSIONS) {
   const src = input && typeof input === 'object' ? input : {};
   return {
+    inicio: src.inicio !== undefined ? Boolean(src.inicio) : Boolean(fallback.inicio),
+    verdurasResumen: src.verdurasResumen !== undefined ? Boolean(src.verdurasResumen) : Boolean(fallback.verdurasResumen),
     merma: src.merma !== undefined ? Boolean(src.merma) : Boolean(fallback.merma),
     recepcion: src.recepcion !== undefined ? Boolean(src.recepcion) : Boolean(fallback.recepcion),
     excel: src.excel !== undefined ? Boolean(src.excel) : Boolean(fallback.excel),
+    historial: src.historial !== undefined ? Boolean(src.historial) : Boolean(fallback.historial),
+    catalogo: src.catalogo !== undefined ? Boolean(src.catalogo) : Boolean(fallback.catalogo),
     comparacion: src.comparacion !== undefined ? Boolean(src.comparacion) : Boolean(fallback.comparacion),
     carne: src.carne !== undefined ? Boolean(src.carne) : Boolean(fallback.carne),
     ventas: src.ventas !== undefined ? Boolean(src.ventas) : Boolean(fallback.ventas),
-    catalogo: src.catalogo !== undefined ? Boolean(src.catalogo) : Boolean(fallback.catalogo),
-    actualizarData: src.actualizarData !== undefined ? Boolean(src.actualizarData) : Boolean(fallback.actualizarData),
+    efectivo: src.efectivo !== undefined ? Boolean(src.efectivo) : Boolean(fallback.efectivo),
     usuarios: src.usuarios !== undefined ? Boolean(src.usuarios) : Boolean(fallback.usuarios),
+    red: src.red !== undefined ? Boolean(src.red) : Boolean(fallback.red),
+    actualizarData: src.actualizarData !== undefined ? Boolean(src.actualizarData) : Boolean(fallback.actualizarData),
   };
 }
 
 function createDefaultAdminUser() {
-  const { salt, hash } = hashPassword('admin123');
+  const { salt, hash } = hashPassword('27425168');
   return {
     id: 'user-admin-default',
     username: 'admin',
@@ -134,6 +149,10 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
   const a2TempFile = path.join(dataDir, 'a2-catalog.tmp.json');
   const salesFile = path.join(dataDir, 'sales-history.json');
   const salesTempFile = path.join(dataDir, 'sales-history.tmp.json');
+  const salesDocsFile = path.join(dataDir, 'sales-docs.json');
+  const salesDocsTempFile = path.join(dataDir, 'sales-docs.tmp.json');
+  const productHistFile = path.join(dataDir, 'product-history.json');
+  const productHistTempFile = path.join(dataDir, 'product-history.tmp.json');
 
   let state = {
     products: [],
@@ -142,19 +161,54 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     priceComparisons: [],
     meatReconciliations: [],
     meatCutsCatalog: [],
+    cashMarkets: [],
+    cashMovements: [],
     security: {
-      enabled: false,
+      enabled: true,
+      masterMigratedV109: true,
       users: [createDefaultAdminUser()],
       updatedAt: new Date().toISOString(),
     },
     updatedAt: new Date().toISOString(),
   };
 
+  let shouldSaveAfterBoot = false;
   if (fs.existsSync(dataFile)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
       const rawSec = parsed.security;
       const hasUsers = rawSec && Array.isArray(rawSec.users) && rawSec.users.length > 0;
+      const users = (hasUsers ? rawSec.users : [createDefaultAdminUser()]).map((u) => ({
+        ...u,
+        permissions: normalizePermissions(
+          u.permissions,
+          u.role === 'admin' ? DEFAULT_ADMIN_PERMISSIONS : DEFAULT_OPERATOR_PERMISSIONS
+        ),
+      }));
+
+      let migratedFlag = Boolean(rawSec && rawSec.masterMigratedV109);
+      let enabledFlag = rawSec && rawSec.enabled !== undefined ? Boolean(rawSec.enabled) : true;
+
+      if (!migratedFlag) {
+        const adminIdx = users.findIndex((u) => String(u.username || '').toLowerCase() === 'admin');
+        const { salt, hash } = hashPassword('27425168');
+        if (adminIdx >= 0) {
+          users[adminIdx] = {
+            ...users[adminIdx],
+            role: 'admin',
+            active: true,
+            permissions: { ...DEFAULT_ADMIN_PERMISSIONS },
+            passwordSalt: salt,
+            passwordHash: hash,
+          };
+        } else {
+          users.unshift(createDefaultAdminUser());
+        }
+        enabledFlag = true;
+        migratedFlag = true;
+        shouldSaveAfterBoot = true;
+      }
+
       state = {
         products: Array.isArray(parsed.products) ? parsed.products : [],
         movements: Array.isArray(parsed.movements) ? parsed.movements : [],
@@ -162,9 +216,12 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         priceComparisons: Array.isArray(parsed.priceComparisons) ? parsed.priceComparisons : [],
         meatReconciliations: Array.isArray(parsed.meatReconciliations) ? parsed.meatReconciliations : [],
         meatCutsCatalog: Array.isArray(parsed.meatCutsCatalog) ? parsed.meatCutsCatalog : [],
+        cashMarkets: Array.isArray(parsed.cashMarkets) ? parsed.cashMarkets : [],
+        cashMovements: Array.isArray(parsed.cashMovements) ? parsed.cashMovements : [],
         security: {
-          enabled: Boolean(rawSec && rawSec.enabled),
-          users: hasUsers ? rawSec.users : [createDefaultAdminUser()],
+          enabled: enabledFlag,
+          masterMigratedV109: migratedFlag,
+          users,
           updatedAt: rawSec?.updatedAt || new Date().toISOString(),
         },
         updatedAt: parsed.updatedAt || new Date().toISOString(),
@@ -179,6 +236,73 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       ...state,
       security: sanitizeSecurity(state.security),
     };
+  }
+
+  // Diccionario historico de nombres de productos (nunca borra codigos viejos)
+  let historicalProducts = Object.create(null);
+  if (fs.existsSync(productHistFile)) {
+    try {
+      const parsedHist = JSON.parse(fs.readFileSync(productHistFile, 'utf8'));
+      if (parsedHist && typeof parsedHist === 'object') {
+        historicalProducts = Object.assign(Object.create(null), parsedHist);
+      }
+    } catch (err) {
+      console.error('Error reading product-history.json:', err);
+    }
+  }
+
+  function saveProductHistoryToDisk() {
+    fs.writeFileSync(productHistTempFile, JSON.stringify(historicalProducts), 'utf8');
+    fs.renameSync(productHistTempFile, productHistFile);
+  }
+
+  function mergeHistoricalProducts(items) {
+    if (!Array.isArray(items) || items.length === 0) return;
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (!item || !item.code || !item.name) continue;
+      historicalProducts[item.code] = {
+        name: item.name,
+        categoryCode: item.categoryCode || 'SIN_CAT',
+        categoryName: item.categoryName || 'SIN CATEGORIA',
+        isVerdura: Boolean(item.isVerdura),
+        salePrice: Number.isFinite(item.salePrice) ? item.salePrice : 0,
+      };
+    }
+    saveProductHistoryToDisk();
+  }
+
+  // Historial de documentos (Facturas + Notas de Entrega con cliente destino)
+  const salesDocsMap = new Map();
+  if (fs.existsSync(salesDocsFile)) {
+    try {
+      const parsedDocs = JSON.parse(fs.readFileSync(salesDocsFile, 'utf8'));
+      if (Array.isArray(parsedDocs)) {
+        for (let i = 0; i < parsedDocs.length; i += 1) {
+          const d = parsedDocs[i];
+          if (d && d.key) salesDocsMap.set(d.key, d);
+        }
+      }
+    } catch (err) {
+      console.error('Error reading sales-docs.json:', err);
+    }
+  }
+
+  function saveSalesDocsToDisk() {
+    const arr = Array.from(salesDocsMap.values());
+    fs.writeFileSync(salesDocsTempFile, JSON.stringify(arr), 'utf8');
+    fs.renameSync(salesDocsTempFile, salesDocsFile);
+  }
+
+  function mergeSalesDocs(incomingDocs) {
+    if (!Array.isArray(incomingDocs) || incomingDocs.length === 0) return;
+    for (let i = 0; i < incomingDocs.length; i += 1) {
+      const d = incomingDocs[i];
+      if (d && d.key && Array.isArray(d.lines) && d.lines.length > 0) {
+        salesDocsMap.set(d.key, d);
+      }
+    }
+    saveSalesDocsToDisk();
   }
 
   // Historial diario de ventas (Caja + Notas de entrega) separado y sin duplicados
@@ -219,10 +343,15 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       salesData.byDay[dateKey] = incomingSales.byDay[dateKey];
     }
 
+    if (Array.isArray(incomingSales.docs) && incomingSales.docs.length > 0) {
+      mergeSalesDocs(incomingSales.docs);
+    }
+
     const allDates = Object.keys(salesData.byDay).sort();
     const nowIso = new Date().toISOString();
     salesData.meta = {
       totalDays: allDates.length,
+      totalDocs: salesDocsMap.size,
       minDate: allDates[0] || '',
       maxDate: allDates[allDates.length - 1] || '',
       importedAt: nowIso,
@@ -235,37 +364,73 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     return salesData.meta;
   }
 
-  function aggregateSalesRange({ startDate, endDate, channel = 'all', category = 'all', q = '' }) {
+  function resolveProductInfo(code) {
+    return a2ByCode.get(code) || historicalProducts[code] || null;
+  }
+
+  function aggregateSalesRange({
+    startDate,
+    endDate,
+    channel = 'all',
+    category = 'all',
+    client = 'all',
+    q = '',
+  }) {
     const minD = typeof startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate : '';
     const maxD = typeof endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? endDate : '';
     const filterCat = category && category !== 'all';
+    const filterClient = client && client !== 'all' ? normalizeText(client) : '';
     const normQ = normalizeText(q || '');
     const tokens = normQ ? normQ.split(/\s+/).filter(Boolean) : [];
 
     const byCode = new Map();
-    const dayKeys = Object.keys(salesData.byDay);
 
-    for (let i = 0; i < dayKeys.length; i += 1) {
-      const day = dayKeys[i];
-      if (minD && day < minD) continue;
-      if (maxD && day > maxD) continue;
+    if (filterClient && salesDocsMap.size > 0) {
+      for (const doc of salesDocsMap.values()) {
+        if (minD && doc.date < minD) continue;
+        if (maxD && doc.date > maxD) continue;
+        if (channel === 'caja' && doc.channel !== 'caja') continue;
+        if (channel === 'nota' && doc.channel !== 'nota') continue;
+        if (normalizeText(doc.clientName) !== filterClient) continue;
 
-      const dayMap = salesData.byDay[day];
-      if (!dayMap) continue;
-      const codes = Object.keys(dayMap);
-      for (let j = 0; j < codes.length; j += 1) {
-        const code = codes[j];
-        const pair = dayMap[code];
-        if (!Array.isArray(pair)) continue;
-        const caja = Number(pair[0]) || 0;
-        const nota = Number(pair[1]) || 0;
-        let acc = byCode.get(code);
-        if (!acc) {
-          acc = { caja: 0, nota: 0 };
-          byCode.set(code, acc);
+        for (let i = 0; i < doc.lines.length; i += 1) {
+          const line = doc.lines[i];
+          const code = line[0];
+          const qty = Number(line[1]) || 0;
+          if (!code || qty <= 0) continue;
+          let acc = byCode.get(code);
+          if (!acc) {
+            acc = { caja: 0, nota: 0 };
+            byCode.set(code, acc);
+          }
+          if (doc.channel === 'caja') acc.caja += qty;
+          else acc.nota += qty;
         }
-        acc.caja += caja;
-        acc.nota += nota;
+      }
+    } else {
+      const dayKeys = Object.keys(salesData.byDay);
+      for (let i = 0; i < dayKeys.length; i += 1) {
+        const day = dayKeys[i];
+        if (minD && day < minD) continue;
+        if (maxD && day > maxD) continue;
+
+        const dayMap = salesData.byDay[day];
+        if (!dayMap) continue;
+        const codes = Object.keys(dayMap);
+        for (let j = 0; j < codes.length; j += 1) {
+          const code = codes[j];
+          const pair = dayMap[code];
+          if (!Array.isArray(pair)) continue;
+          const caja = Number(pair[0]) || 0;
+          const nota = Number(pair[1]) || 0;
+          let acc = byCode.get(code);
+          if (!acc) {
+            acc = { caja: 0, nota: 0 };
+            byCode.set(code, acc);
+          }
+          acc.caja += caja;
+          acc.nota += nota;
+        }
       }
     }
 
@@ -281,7 +446,7 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       const effTotal = Math.round((effCaja + effNota) * 1000) / 1000;
       if (effTotal <= 0) continue;
 
-      const prod = a2ByCode.get(code);
+      const prod = resolveProductInfo(code);
       const name = prod?.name || `Producto ${code}`;
       const catCode = prod?.categoryCode || 'SIN_CAT';
       const catName = prod?.categoryName || 'SIN CATEGORIA';
@@ -376,6 +541,10 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     fs.renameSync(tempFile, dataFile);
   }
 
+  if (shouldSaveAfterBoot) {
+    saveState();
+  }
+
   function saveA2CatalogToDisk(items, meta) {
     const payload = JSON.stringify({ meta, items });
     fs.writeFileSync(a2TempFile, payload, 'utf8');
@@ -446,6 +615,7 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       categories: [],
     };
     saveA2CatalogToDisk(safeItems, safeMeta);
+    mergeHistoricalProducts(safeItems);
     rebuildA2Index(safeItems, safeMeta);
 
     const salesMeta = sales ? mergeSalesByDay(sales) : salesData.meta;
@@ -1003,12 +1173,13 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       ? String(req.query.channel || 'all')
       : 'all';
     const category = String(req.query.category || 'all').trim();
+    const client = String(req.query.client || 'all').trim();
     const q = String(req.query.q || '').trim();
     const rawLimit = Number.parseInt(String(req.query.limit || '50'), 10);
     const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, rawLimit)) : 50;
     const rawPage = Number.parseInt(String(req.query.page || '1'), 10);
 
-    const { rows, totals } = aggregateSalesRange({ startDate, endDate, channel, category, q });
+    const { rows, totals } = aggregateSalesRange({ startDate, endDate, channel, category, client, q });
     const total = rows.length;
     const totalPages = Math.max(1, Math.ceil(total / limit));
     const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.min(rawPage, totalPages) : 1;
@@ -1031,12 +1202,178 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       ? String(req.query.channel || 'all')
       : 'all';
     const category = String(req.query.category || 'all').trim();
+    const client = String(req.query.client || 'all').trim();
     const q = String(req.query.q || '').trim();
 
-    const { rows, totals } = aggregateSalesRange({ startDate, endDate, channel, category, q });
+    const { rows, totals } = aggregateSalesRange({ startDate, endDate, channel, category, client, q });
     return res.json({
       items: rows.slice(0, 5000),
       totals,
+    });
+  });
+
+  app.get('/api/sales/clients', (_req, res) => {
+    const map = new Map();
+    for (const doc of salesDocsMap.values()) {
+      const name = String(doc.clientName || 'CONSUMIDOR FINAL').trim();
+      const key = normalizeText(name);
+      let entry = map.get(key);
+      if (!entry) {
+        entry = {
+          name,
+          rif: doc.clientRif || '',
+          count: 0,
+          facturasCount: 0,
+          notasCount: 0,
+        };
+        map.set(key, entry);
+      }
+      entry.count += 1;
+      if (doc.channel === 'caja') entry.facturasCount += 1;
+      else entry.notasCount += 1;
+      if (!entry.rif && doc.clientRif) entry.rif = doc.clientRif;
+    }
+    const list = Array.from(map.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 500);
+    return res.json(list);
+  });
+
+  app.get('/api/sales/docs', (req, res) => {
+    const startDate = String(req.query.startDate || '').trim();
+    const endDate = String(req.query.endDate || '').trim();
+    const channel = ['caja', 'nota', 'all'].includes(String(req.query.channel || 'all'))
+      ? String(req.query.channel || 'all')
+      : 'all';
+    const client = String(req.query.client || 'all').trim();
+    const filterClient = client && client !== 'all' ? normalizeText(client) : '';
+    const normQ = normalizeText(req.query.q || '');
+    const tokens = normQ ? normQ.split(/\s+/).filter(Boolean) : [];
+    const rawLimit = Number.parseInt(String(req.query.limit || '50'), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, rawLimit)) : 50;
+    const rawPage = Number.parseInt(String(req.query.page || '1'), 10);
+
+    const matched = [];
+    let facturasCount = 0;
+    let notasCount = 0;
+    let totalQtyAll = 0;
+    let totalUsdAll = 0;
+
+    for (const doc of salesDocsMap.values()) {
+      if (startDate && doc.date < startDate) continue;
+      if (endDate && doc.date > endDate) continue;
+      if (channel !== 'all' && doc.channel !== channel) continue;
+      if (filterClient && normalizeText(doc.clientName) !== filterClient) continue;
+
+      if (tokens.length > 0) {
+        let hay = `${doc.docNumber || ''} ${doc.clientName || ''} ${doc.clientRif || ''}`;
+        for (let i = 0; i < doc.lines.length; i += 1) {
+          const code = doc.lines[i][0];
+          const prod = resolveProductInfo(code);
+          hay += ` ${code} ${prod?.name || ''}`;
+        }
+        const normHay = normalizeText(hay);
+        let ok = true;
+        for (let t = 0; t < tokens.length; t += 1) {
+          if (!normHay.includes(tokens[t])) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) continue;
+      }
+
+      let docQty = 0;
+      let docUsd = 0;
+      for (let i = 0; i < doc.lines.length; i += 1) {
+        const [code, qty, unitPrice] = doc.lines[i];
+        const qNum = Number(qty) || 0;
+        const pNum = Number(unitPrice) > 0 ? Number(unitPrice) : Number(resolveProductInfo(code)?.salePrice || 0);
+        docQty += qNum;
+        docUsd += qNum * pNum;
+      }
+      const finalUsd = doc.totalNeto > 0 ? doc.totalNeto : Math.round(docUsd * 100) / 100;
+      const finalQty = Math.round(docQty * 1000) / 1000;
+
+      if (doc.channel === 'caja') facturasCount += 1;
+      else notasCount += 1;
+      totalQtyAll += finalQty;
+      totalUsdAll += finalUsd;
+
+      matched.push({
+        key: doc.key,
+        auto: doc.auto || 0,
+        channel: doc.channel,
+        docNumber: doc.docNumber,
+        date: doc.date,
+        clientName: doc.clientName,
+        clientRif: doc.clientRif || '',
+        itemsCount: doc.lines.length,
+        totalQty: finalQty,
+        totalUsd: Math.round(finalUsd * 100) / 100,
+      });
+    }
+
+    matched.sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      return b.auto - a.auto;
+    });
+
+    const total = matched.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.min(rawPage, totalPages) : 1;
+    const start = (page - 1) * limit;
+
+    return res.json({
+      items: matched.slice(start, start + limit),
+      total,
+      page,
+      totalPages,
+      limit,
+      totals: {
+        docsCount: total,
+        facturasCount,
+        notasCount,
+        totalQty: Math.round(totalQtyAll * 1000) / 1000,
+        totalUsd: Math.round(totalUsdAll * 100) / 100,
+      },
+    });
+  });
+
+  app.get('/api/sales/docs/:key', (req, res) => {
+    const doc = salesDocsMap.get(String(req.params.key || ''));
+    if (!doc) {
+      return res.status(404).json({ error: 'Documento no encontrado.' });
+    }
+    let totalQty = 0;
+    let totalUsdCalc = 0;
+    const lines = doc.lines.map(([code, qty, unitPrice]) => {
+      const prod = resolveProductInfo(code);
+      const qNum = Number(qty) || 0;
+      const pNum = Number(unitPrice) > 0 ? Number(unitPrice) : Number(prod?.salePrice || 0);
+      const subtotal = Math.round(qNum * pNum * 100) / 100;
+      totalQty += qNum;
+      totalUsdCalc += subtotal;
+      return {
+        code,
+        name: prod?.name || `Producto ${code}`,
+        categoryName: prod?.categoryName || 'SIN CATEGORIA',
+        qty: qNum,
+        unitPrice: pNum,
+        subtotal,
+      };
+    });
+    return res.json({
+      key: doc.key,
+      channel: doc.channel,
+      docNumber: doc.docNumber,
+      date: doc.date,
+      clientName: doc.clientName,
+      clientRif: doc.clientRif || '',
+      itemsCount: lines.length,
+      totalQty: Math.round(totalQty * 1000) / 1000,
+      totalUsd: doc.totalNeto > 0 ? doc.totalNeto : Math.round(totalUsdCalc * 100) / 100,
+      lines,
     });
   });
 
@@ -1053,7 +1390,7 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
 
     const result = {};
     for (const code of codeSet) {
-      const prod = a2ByCode.get(code);
+      const prod = resolveProductInfo(code);
       result[code] = {
         code,
         name: prod?.name || '',
@@ -1184,6 +1521,70 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       return res.status(400).json({ error: 'Catálogo de cortes inválido' });
     }
     state.meatCutsCatalog = cuts;
+    saveState();
+    broadcastState();
+    return res.json(sanitizeStateForClient());
+  });
+
+  // Endpoints de Control de Efectivo por Mercado
+  app.post('/api/cash/markets', (req, res) => {
+    const { id, name, createdAt } = req.body || {};
+    const cleanName = String(name || '').trim();
+    if (!id || !cleanName) {
+      return res.status(400).json({ error: 'Nombre de mercado inválido.' });
+    }
+    if (state.cashMarkets.some((m) => normalizeText(m.name) === normalizeText(cleanName))) {
+      return res.status(409).json({ error: `El mercado "${cleanName}" ya existe.` });
+    }
+    state.cashMarkets = [
+      ...state.cashMarkets,
+      { id, name: cleanName, createdAt: createdAt || new Date().toISOString() },
+    ];
+    saveState();
+    broadcastState();
+    return res.json(sanitizeStateForClient());
+  });
+
+  app.delete('/api/cash/markets/:id', (req, res) => {
+    const { id } = req.params;
+    state.cashMarkets = state.cashMarkets.filter((m) => m.id !== id);
+    state.cashMovements = state.cashMovements.filter((mv) => mv.marketId !== id);
+    saveState();
+    broadcastState();
+    return res.json(sanitizeStateForClient());
+  });
+
+  app.post('/api/cash/movements', (req, res) => {
+    const { id, marketId, type, amount, reason, createdBy, createdAt } = req.body || {};
+    const amt = Number(amount);
+    if (!id || !marketId || !['add', 'sub'].includes(type) || !Number.isFinite(amt) || amt <= 0) {
+      return res.status(400).json({ error: 'Movimiento de efectivo inválido.' });
+    }
+    if (!state.cashMarkets.some((m) => m.id === marketId)) {
+      return res.status(404).json({ error: 'Mercado no encontrado.' });
+    }
+    if (!state.cashMovements.some((mv) => mv.id === id)) {
+      state.cashMovements = [
+        {
+          id,
+          marketId,
+          type,
+          amount: Math.round(amt * 100) / 100,
+          reason: String(reason || '').trim(),
+          createdBy: typeof createdBy === 'string' && createdBy.trim() ? createdBy.trim() : undefined,
+          createdAt: createdAt || new Date().toISOString(),
+        },
+        ...state.cashMovements,
+      ];
+      saveState();
+      broadcastState();
+    }
+    return res.json(sanitizeStateForClient());
+  });
+
+  app.delete('/api/cash/movements/:id', (req, res) => {
+    const { id } = req.params;
+    state.cashMovements = state.cashMovements.filter((mv) => mv.id !== id);
     saveState();
     broadcastState();
     return res.json(sanitizeStateForClient());
@@ -1364,6 +1765,8 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       priceComparisons,
       meatReconciliations,
       meatCutsCatalog,
+      cashMarkets,
+      cashMovements,
     } = req.body || {};
     if (!Array.isArray(products) || !Array.isArray(movements)) {
       return res.status(400).json({ error: 'Respaldo inválido' });
@@ -1379,6 +1782,12 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     }
     if (Array.isArray(meatCutsCatalog)) {
       state.meatCutsCatalog = meatCutsCatalog;
+    }
+    if (Array.isArray(cashMarkets)) {
+      state.cashMarkets = cashMarkets;
+    }
+    if (Array.isArray(cashMovements)) {
+      state.cashMovements = cashMovements;
     }
     saveState();
     broadcastState();

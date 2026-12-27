@@ -2,6 +2,9 @@ import type {
   A2CatalogMeta,
   A2Product,
   A2SearchResponse,
+  AppUser,
+  CashMarket,
+  CashMovement,
   ConnectedLanUser,
   CostRecord,
   LanAppState,
@@ -13,10 +16,13 @@ import type {
   Product,
   ProductCategory,
   SalesByCodeEntry,
+  SalesClientSummary,
+  SalesDocDetail,
+  SalesDocsResponse,
   SalesHistoryMeta,
+  SalesSummaryItem,
   SalesSummaryResponse,
   SalesSummaryTotals,
-  SalesSummaryItem,
   SecuritySettings,
   UnitType,
   UserPermissions,
@@ -326,6 +332,7 @@ export async function apiGetSalesSummary(
     endDate?: string;
     channel?: 'all' | 'caja' | 'nota';
     category?: string;
+    client?: string;
     q?: string;
     page?: number;
     limit?: number;
@@ -337,6 +344,7 @@ export async function apiGetSalesSummary(
   if (params.endDate) qs.set('endDate', params.endDate);
   if (params.channel && params.channel !== 'all') qs.set('channel', params.channel);
   if (params.category && params.category !== 'all') qs.set('category', params.category);
+  if (params.client && params.client !== 'all') qs.set('client', params.client);
   if (params.q) qs.set('q', params.q);
   qs.set('page', String(params.page || 1));
   qs.set('limit', String(Math.min(50, Math.max(1, params.limit || 50))));
@@ -352,6 +360,7 @@ export async function apiGetSalesExport(
     endDate?: string;
     channel?: 'all' | 'caja' | 'nota';
     category?: string;
+    client?: string;
     q?: string;
   }
 ): Promise<{ items: SalesSummaryItem[]; totals: SalesSummaryTotals }> {
@@ -360,9 +369,100 @@ export async function apiGetSalesExport(
   if (params.endDate) qs.set('endDate', params.endDate);
   if (params.channel && params.channel !== 'all') qs.set('channel', params.channel);
   if (params.category && params.category !== 'all') qs.set('category', params.category);
+  if (params.client && params.client !== 'all') qs.set('client', params.client);
   if (params.q) qs.set('q', params.q);
   return requestJson<{ items: SalesSummaryItem[]; totals: SalesSummaryTotals }>(
     `${baseUrl}/api/sales/export?${qs.toString()}`
+  );
+}
+
+export async function apiGetSalesClients(baseUrl: string): Promise<SalesClientSummary[]> {
+  return requestJson<SalesClientSummary[]>(`${baseUrl}/api/sales/clients`);
+}
+
+export async function apiGetSalesDocs(
+  baseUrl: string,
+  params: {
+    startDate?: string;
+    endDate?: string;
+    channel?: 'all' | 'caja' | 'nota';
+    client?: string;
+    q?: string;
+    page?: number;
+    limit?: number;
+  },
+  signal?: AbortSignal
+): Promise<SalesDocsResponse> {
+  const qs = new URLSearchParams();
+  if (params.startDate) qs.set('startDate', params.startDate);
+  if (params.endDate) qs.set('endDate', params.endDate);
+  if (params.channel && params.channel !== 'all') qs.set('channel', params.channel);
+  if (params.client && params.client !== 'all') qs.set('client', params.client);
+  if (params.q) qs.set('q', params.q);
+  qs.set('page', String(params.page || 1));
+  qs.set('limit', String(Math.min(50, Math.max(1, params.limit || 50))));
+  return requestJson<SalesDocsResponse>(`${baseUrl}/api/sales/docs?${qs.toString()}`, {
+    signal,
+  });
+}
+
+export async function apiGetSalesDocDetail(
+  baseUrl: string,
+  key: string
+): Promise<SalesDocDetail> {
+  return requestJson<SalesDocDetail>(`${baseUrl}/api/sales/docs/${encodeURIComponent(key)}`);
+}
+
+// Control de Efectivo por Mercado
+export async function apiAddCashMarket(
+  baseUrl: string,
+  market: CashMarket
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/cash/markets`, {
+    method: 'POST',
+    body: JSON.stringify(market),
+  });
+}
+
+export async function apiDeleteCashMarket(
+  baseUrl: string,
+  id: string
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/cash/markets/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function apiAddCashMovement(
+  baseUrl: string,
+  movement: CashMovement
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/cash/movements`, {
+    method: 'POST',
+    body: JSON.stringify(movement),
+  });
+}
+
+export async function apiDeleteCashMovement(
+  baseUrl: string,
+  id: string
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/cash/movements/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function apiVerifyLogin(
+  baseUrl: string,
+  username: string,
+  password: string
+): Promise<{ ok: boolean; user?: AppUser; error?: string }> {
+  return requestJson<{ ok: boolean; user?: AppUser; error?: string }>(
+    `${baseUrl}/api/security/verify`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }
   );
 }
 

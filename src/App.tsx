@@ -1,15 +1,18 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowDownCircle,
   ArrowUpCircle,
+  Banknote,
   Beef,
+  ChevronDown,
   Clock,
   DownloadCloud,
   FileSpreadsheet,
   Home,
   Leaf,
   ListChecks,
+  LogOut,
   Moon,
   Network,
   PanelLeftClose,
@@ -22,6 +25,9 @@ import {
 } from 'lucide-react';
 import type {
   A2CatalogMeta,
+  AppUser,
+  CashMarket,
+  CashMovement,
   ConnectedLanUser,
   CostRecord,
   LanAppState,
@@ -49,12 +55,16 @@ import {
   getLatestCost,
   getProductCostHistory,
   getTodayISO,
+  loadCashMarkets,
+  loadCashMovements,
   loadCostHistory,
   loadMeatCutsCatalog,
   loadMeatReconciliations,
   loadMovements,
   loadPriceComparisons,
   loadProducts,
+  saveCashMarkets,
+  saveCashMovements,
   saveCostHistory,
   saveMeatCutsCatalog,
   saveMeatReconciliations,
@@ -63,11 +73,15 @@ import {
   saveProducts,
 } from './utils/storage';
 import {
+  apiAddCashMarket,
+  apiAddCashMovement,
   apiAddCost,
   apiAddMovement,
   apiAddProduct,
   apiApplyA2Verduras,
   apiCreateUser,
+  apiDeleteCashMarket,
+  apiDeleteCashMovement,
   apiDeleteComparison,
   apiDeleteCost,
   apiDeleteMeatReconciliation,
@@ -113,8 +127,45 @@ import { PriceComparisonView } from './components/PriceComparisonView';
 import { SalesRegistryView } from './components/SalesRegistryView';
 import { MeatReconciliationView } from './components/MeatReconciliationView';
 import { UsersPermissionsView } from './components/UsersPermissionsView';
+import { CashControlView } from './components/CashControlView';
+import { LoginScreen } from './components/LoginScreen';
+import { HomeOverviewView } from './components/HomeOverviewView';
 
 const LOCAL_USER_KEY = 'control_verduras_user_v1';
+const SESSION_USER_KEY = 'control_verduras_session_v1';
+
+const ALL_PERMS_OPEN: UserPermissions = {
+  inicio: true,
+  verdurasResumen: true,
+  merma: true,
+  recepcion: true,
+  excel: true,
+  historial: true,
+  catalogo: true,
+  comparacion: true,
+  carne: true,
+  ventas: true,
+  efectivo: true,
+  usuarios: true,
+  red: true,
+  actualizarData: true,
+};
+
+const TAB_TO_PERM: Record<TabId, keyof UserPermissions> = {
+  inicio: 'inicio',
+  verduras_resumen: 'verdurasResumen',
+  merma: 'merma',
+  recepcion: 'recepcion',
+  excel: 'excel',
+  historial: 'historial',
+  catalogo: 'catalogo',
+  comparacion: 'comparacion',
+  carne: 'carne',
+  ventas: 'ventas',
+  efectivo: 'efectivo',
+  usuarios: 'usuarios',
+  red: 'red',
+};
 
 export function App() {
   const isElectron = Boolean(typeof window !== 'undefined' && window.electronAPI?.isElectron);
@@ -132,11 +183,22 @@ export function App() {
   const [meatCutsCatalog, setMeatCutsCatalog] = useState<MeatCutTemplate[]>(() =>
     loadMeatCutsCatalog()
   );
+  const [cashMarkets, setCashMarkets] = useState<CashMarket[]>(() => loadCashMarkets());
+  const [cashMovements, setCashMovements] = useState<CashMovement[]>(() => loadCashMovements());
   const [security, setSecurity] = useState<SecuritySettings>({
     enabled: false,
     users: [],
     updatedAt: '',
   });
+  const [currentUser, setCurrentUser] = useState<AppUser | null>(() => {
+    try {
+      const raw = sessionStorage.getItem(SESSION_USER_KEY);
+      return raw ? (JSON.parse(raw) as AppUser) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [verdurasMenuOpen, setVerdurasMenuOpen] = useState<boolean>(true);
   const [a2Meta, setA2Meta] = useState<A2CatalogMeta | null>(null);
   const [salesMeta, setSalesMeta] = useState<SalesHistoryMeta | null>(null);
   const [a2CatalogVersion, setA2CatalogVersion] = useState(0);
@@ -266,6 +328,14 @@ export function App() {
   }, [meatCutsCatalog]);
 
   useEffect(() => {
+    saveCashMarkets(cashMarkets);
+  }, [cashMarkets]);
+
+  useEffect(() => {
+    saveCashMovements(cashMovements);
+  }, [cashMovements]);
+
+  useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 2800);
     return () => clearTimeout(t);
@@ -282,8 +352,29 @@ export function App() {
     if (Array.isArray(state.meatCutsCatalog) && state.meatCutsCatalog.length > 0) {
       setMeatCutsCatalog(state.meatCutsCatalog);
     }
+    if (Array.isArray(state.cashMarkets)) setCashMarkets(state.cashMarkets);
+    if (Array.isArray(state.cashMovements)) setCashMovements(state.cashMovements);
     if (state.security && typeof state.security === 'object') {
       setSecurity(state.security);
+      // Sincronizar permisos del usuario logueado en vivo
+      setCurrentUser((prev) => {
+        if (!prev) return null;
+        const fresh = state.security?.users?.find((u) => u.id === prev.id);
+        if (!fresh || !fresh.active) {
+          try {
+            sessionStorage.removeItem(SESSION_USER_KEY);
+          } catch {
+            // ignore
+          }
+          return null;
+        }
+        try {
+          sessionStorage.setItem(SESSION_USER_KEY, JSON.stringify(fresh));
+        } catch {
+          // ignore
+        }
+        return fresh;
+      });
     }
   }, []);
 
@@ -1048,134 +1139,216 @@ export function App() {
     applyLanState(nextState);
   };
 
-  const isHostServer = isElectron && (lanConfig?.role ?? 'host') === 'host';
+  // Handlers de Control de Efectivo
+  const handleAddCashMarket = async (market: CashMarket) => {
+    if (lanBaseUrl) {
+      const nextState = await apiAddCashMarket(lanBaseUrl, market);
+      applyLanState(nextState);
+      return;
+    }
+    setCashMarkets((prev) => [...prev, market]);
+  };
 
-  const desktopNavItems: {
-    id: TabId;
-    label: string;
-    icon: React.ReactNode;
-    activeClass: string;
-  }[] = useMemo(
-    () => [
-      {
-        id: 'inicio',
-        label: 'Inicio',
-        icon: <Home className="h-5 w-5 shrink-0" />,
-        activeClass:
-          'bg-emerald-500/12 text-emerald-700 border-emerald-500/30 dark:text-emerald-300',
-      },
-      {
-        id: 'merma',
-        label: 'Cargar Merma',
-        icon: <ArrowDownCircle className="h-5 w-5 shrink-0" />,
-        activeClass:
-          'bg-purple-500/12 text-purple-700 border-purple-500/30 dark:text-purple-300',
-      },
-      {
-        id: 'recepcion',
-        label: 'Recepción',
-        icon: <ArrowUpCircle className="h-5 w-5 shrink-0" />,
-        activeClass:
-          'bg-emerald-500/12 text-emerald-700 border-emerald-500/30 dark:text-emerald-300',
-      },
-      {
-        id: 'excel',
-        label: 'Exportar Excel',
-        icon: <FileSpreadsheet className="h-5 w-5 shrink-0" />,
-        activeClass:
-          'bg-teal-500/12 text-teal-700 border-teal-500/30 dark:text-teal-300',
-      },
-      {
-        id: 'comparacion',
-        label: 'Comparar Precios',
-        icon: <Scale className="h-5 w-5 shrink-0" />,
-        activeClass:
-          'bg-sky-500/12 text-sky-700 border-sky-500/30 dark:text-sky-300',
-      },
-      {
-        id: 'carne',
-        label: 'Cuadre de Carne',
-        icon: <Beef className="h-5 w-5 shrink-0" />,
-        activeClass:
-          'bg-rose-500/12 text-rose-700 border-rose-500/30 dark:text-rose-300',
-      },
-      {
-        id: 'ventas',
-        label: 'Registro Ventas',
-        icon: <ReceiptText className="h-5 w-5 shrink-0" />,
-        activeClass:
-          'bg-indigo-500/12 text-indigo-700 border-indigo-500/30 dark:text-indigo-300',
-      },
-      {
-        id: 'historial',
-        label: 'Historial y PDF',
-        icon: <Clock className="h-5 w-5 shrink-0" />,
-        activeClass:
-          'bg-purple-500/12 text-purple-700 border-purple-500/30 dark:text-purple-300',
-      },
-      {
-        id: 'catalogo',
-        label: 'Lista y Costos',
-        icon: <ListChecks className="h-5 w-5 shrink-0" />,
-        activeClass:
-          'bg-emerald-500/12 text-emerald-700 border-emerald-500/30 dark:text-emerald-300',
-      },
-      {
-        id: 'usuarios',
-        label: security.enabled ? 'Usuarios y Permisos' : 'Usuarios (Off)',
-        icon: <Shield className="h-5 w-5 shrink-0" />,
-        activeClass:
-          'bg-amber-500/12 text-amber-800 border-amber-500/30 dark:text-amber-300',
-      },
-      {
-        id: 'red',
-        label: 'Red LAN',
-        icon: <Network className="h-5 w-5 shrink-0" />,
-        activeClass:
-          'bg-slate-500/12 text-slate-900 border-slate-400/30 dark:text-slate-100',
-      },
-    ],
-    [security.enabled]
+  const handleDeleteCashMarket = async (id: string) => {
+    if (lanBaseUrl) {
+      const nextState = await apiDeleteCashMarket(lanBaseUrl, id);
+      applyLanState(nextState);
+      return;
+    }
+    setCashMarkets((prev) => prev.filter((m) => m.id !== id));
+    setCashMovements((prev) => prev.filter((mv) => mv.marketId !== id));
+  };
+
+  const handleAddCashMovement = async (movement: CashMovement) => {
+    if (lanBaseUrl) {
+      const nextState = await apiAddCashMovement(lanBaseUrl, movement);
+      applyLanState(nextState);
+      return;
+    }
+    setCashMovements((prev) => [movement, ...prev]);
+  };
+
+  const handleDeleteCashMovement = async (id: string) => {
+    if (lanBaseUrl) {
+      const nextState = await apiDeleteCashMovement(lanBaseUrl, id);
+      applyLanState(nextState);
+      return;
+    }
+    setCashMovements((prev) => prev.filter((mv) => mv.id !== id));
+  };
+
+  const handleLoginSuccess = (user: AppUser) => {
+    setCurrentUser(user);
+    setUserName(user.displayName);
+    localStorage.setItem(LOCAL_USER_KEY, user.displayName);
+    try {
+      sessionStorage.setItem(SESSION_USER_KEY, JSON.stringify(user));
+    } catch {
+      // ignore
+    }
+    showToast(`Bienvenido, ${user.displayName}`);
+  };
+
+  const handleLogout = () => {
+    setCurrentUser(null);
+    try {
+      sessionStorage.removeItem(SESSION_USER_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  const effectivePerms: UserPermissions = security.enabled
+    ? currentUser?.permissions || ALL_PERMS_OPEN
+    : ALL_PERMS_OPEN;
+
+  const hasPerm = useCallback(
+    (key: keyof UserPermissions): boolean => {
+      if (!security.enabled) return true;
+      if (!currentUser) return false;
+      if (currentUser.role === 'admin' && key === 'usuarios') return true;
+      return Boolean(currentUser.permissions?.[key]);
+    },
+    [security.enabled, currentUser]
   );
 
-  const mobileNavItems: { id: TabId; label: string; icon: React.ReactNode; activeClass: string }[] = [
-    {
-      id: 'inicio',
-      label: 'Inicio',
-      icon: <Home className="h-5 w-5" />,
-      activeClass: 'text-emerald-700',
-    },
-    {
-      id: 'merma',
-      label: 'Merma',
-      icon: <ArrowDownCircle className="h-5 w-5" />,
-      activeClass: 'text-purple-600',
-    },
-    {
-      id: 'recepcion',
-      label: 'Recepción',
-      icon: <ArrowUpCircle className="h-5 w-5" />,
-      activeClass: 'text-emerald-700',
-    },
-    {
-      id: 'excel',
-      label: 'Excel',
-      icon: <FileSpreadsheet className="h-5 w-5" />,
-      activeClass: 'text-teal-700',
-    },
-    {
-      id: 'comparacion',
-      label: 'Precios',
-      icon: <Scale className="h-5 w-5" />,
-      activeClass: 'text-sky-700',
-    },
-    {
-      id: 'catalogo',
-      label: 'Lista',
-      icon: <ListChecks className="h-5 w-5" />,
-      activeClass: 'text-amber-700',
-    },
-  ];
+  const isHostServer = isElectron && (lanConfig?.role ?? 'host') === 'host';
+  const canUpdateData = isHostServer && hasPerm('actualizarData');
+  const canManageSecurity = isHostServer && hasPerm('usuarios');
+
+  const verdurasSubItems = useMemo(
+    () =>
+      [
+        {
+          id: 'verduras_resumen' as TabId,
+          perm: 'verdurasResumen' as keyof UserPermissions,
+          label: 'Resumen Verduras',
+          icon: <Leaf className="h-4 w-4 shrink-0" />,
+        },
+        {
+          id: 'merma' as TabId,
+          perm: 'merma' as keyof UserPermissions,
+          label: 'Cargar Merma',
+          icon: <ArrowDownCircle className="h-4 w-4 shrink-0" />,
+        },
+        {
+          id: 'recepcion' as TabId,
+          perm: 'recepcion' as keyof UserPermissions,
+          label: 'Recepción',
+          icon: <ArrowUpCircle className="h-4 w-4 shrink-0" />,
+        },
+        {
+          id: 'excel' as TabId,
+          perm: 'excel' as keyof UserPermissions,
+          label: 'Exportar Excel',
+          icon: <FileSpreadsheet className="h-4 w-4 shrink-0" />,
+        },
+        {
+          id: 'historial' as TabId,
+          perm: 'historial' as keyof UserPermissions,
+          label: 'Historial y PDF',
+          icon: <Clock className="h-4 w-4 shrink-0" />,
+        },
+        {
+          id: 'catalogo' as TabId,
+          perm: 'catalogo' as keyof UserPermissions,
+          label: 'Lista y Costos',
+          icon: <ListChecks className="h-4 w-4 shrink-0" />,
+        },
+      ].filter((item) => hasPerm(item.perm)),
+    [hasPerm]
+  );
+
+  const mainNavItems = useMemo(
+    () =>
+      [
+        {
+          id: 'comparacion' as TabId,
+          perm: 'comparacion' as keyof UserPermissions,
+          label: 'Comparar Precios',
+          icon: <Scale className="h-5 w-5 shrink-0" />,
+          activeClass: 'bg-sky-500/12 text-sky-700 border-sky-500/30 dark:text-sky-300',
+        },
+        {
+          id: 'carne' as TabId,
+          perm: 'carne' as keyof UserPermissions,
+          label: 'Cuadre de Carne',
+          icon: <Beef className="h-5 w-5 shrink-0" />,
+          activeClass: 'bg-rose-500/12 text-rose-700 border-rose-500/30 dark:text-rose-300',
+        },
+        {
+          id: 'ventas' as TabId,
+          perm: 'ventas' as keyof UserPermissions,
+          label: 'Registro Ventas',
+          icon: <ReceiptText className="h-5 w-5 shrink-0" />,
+          activeClass: 'bg-indigo-500/12 text-indigo-700 border-indigo-500/30 dark:text-indigo-300',
+        },
+        {
+          id: 'efectivo' as TabId,
+          perm: 'efectivo' as keyof UserPermissions,
+          label: 'Control Efectivo',
+          icon: <Banknote className="h-5 w-5 shrink-0" />,
+          activeClass: 'bg-teal-500/12 text-teal-700 border-teal-500/30 dark:text-teal-300',
+        },
+        {
+          id: 'usuarios' as TabId,
+          perm: 'usuarios' as keyof UserPermissions,
+          label: security.enabled ? 'Usuarios y Permisos' : 'Usuarios (Off)',
+          icon: <Shield className="h-5 w-5 shrink-0" />,
+          activeClass: 'bg-amber-500/12 text-amber-800 border-amber-500/30 dark:text-amber-300',
+        },
+        {
+          id: 'red' as TabId,
+          perm: 'red' as keyof UserPermissions,
+          label: 'Red LAN',
+          icon: <Network className="h-5 w-5 shrink-0" />,
+          activeClass: 'bg-slate-500/12 text-slate-900 border-slate-400/30 dark:text-slate-100',
+        },
+      ].filter((item) => hasPerm(item.perm)),
+    [hasPerm, security.enabled]
+  );
+
+  // Redirigir si el usuario pierde acceso a la pestaña activa
+  useEffect(() => {
+    if (security.enabled && !currentUser) return;
+    if (hasPerm(TAB_TO_PERM[activeTab])) return;
+    if (hasPerm('inicio')) setActiveTab('inicio');
+    else if (verdurasSubItems.length > 0) setActiveTab(verdurasSubItems[0].id);
+    else if (mainNavItems.length > 0) setActiveTab(mainNavItems[0].id);
+  }, [security.enabled, currentUser, activeTab, hasPerm, verdurasSubItems, mainNavItems]);
+
+  const currentSectionLabel = useMemo(() => {
+    if (activeTab === 'inicio') return 'Inicio';
+    const sub = verdurasSubItems.find((x) => x.id === activeTab);
+    if (sub) return `Control Verduras · ${sub.label}`;
+    const main = mainNavItems.find((x) => x.id === activeTab);
+    return main?.label ?? 'Control Verduras';
+  }, [activeTab, verdurasSubItems, mainNavItems]);
+
+  const mobileNavItems = useMemo(
+    () =>
+      [
+        hasPerm('inicio')
+          ? { id: 'inicio' as TabId, label: 'Inicio', icon: <Home className="h-5 w-5" />, activeClass: 'text-emerald-700' }
+          : null,
+        hasPerm('verdurasResumen')
+          ? { id: 'verduras_resumen' as TabId, label: 'Verduras', icon: <Leaf className="h-5 w-5" />, activeClass: 'text-emerald-700' }
+          : null,
+        hasPerm('carne')
+          ? { id: 'carne' as TabId, label: 'Carne', icon: <Beef className="h-5 w-5" />, activeClass: 'text-rose-700' }
+          : null,
+        hasPerm('ventas')
+          ? { id: 'ventas' as TabId, label: 'Ventas', icon: <ReceiptText className="h-5 w-5" />, activeClass: 'text-indigo-700' }
+          : null,
+        hasPerm('efectivo')
+          ? { id: 'efectivo' as TabId, label: 'Efectivo', icon: <Banknote className="h-5 w-5" />, activeClass: 'text-teal-700' }
+          : null,
+        hasPerm('comparacion')
+          ? { id: 'comparacion' as TabId, label: 'Precios', icon: <Scale className="h-5 w-5" />, activeClass: 'text-sky-700' }
+          : null,
+      ].filter((x): x is NonNullable<typeof x> => x !== null),
+    [hasPerm]
+  );
 
   const modalProductCosts = modalProduct
     ? getProductCostHistory(costHistory, modalProduct.id)
@@ -1198,6 +1371,16 @@ export function App() {
       : connectionStatus === 'reconnecting' || connectionStatus === 'connecting'
         ? 'bg-amber-50 text-amber-800 border-amber-200'
         : 'bg-slate-100 text-slate-600 border-slate-200';
+
+  // Mostrar Login real si el control de acceso esta activado y no hay sesion
+  if (security.enabled && !currentUser) {
+    return (
+      <LoginScreen
+        lanBaseUrl={lanBaseUrl}
+        onLoginSuccess={handleLoginSuccess}
+      />
+    );
+  }
 
   return (
     <div className="glass-app-bg flex min-h-dvh transition-colors duration-300">
@@ -1244,7 +1427,95 @@ export function App() {
         </div>
 
         <nav className="flex-1 space-y-1.5 overflow-y-auto p-3">
-          {desktopNavItems.map((item) => {
+          {/* Inicio */}
+          {hasPerm('inicio') && (
+            <button
+              type="button"
+              title={sidebarCollapsed ? 'Inicio' : undefined}
+              onClick={() => setActiveTab('inicio')}
+              className={`relative flex w-full items-center rounded-2xl py-2.5 text-sm transition-colors ${
+                sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3.5 text-left'
+              } ${
+                activeTab === 'inicio'
+                  ? 'font-bold text-slate-900 dark:text-slate-100'
+                  : 'text-slate-600 hover:bg-slate-900/5 hover:text-slate-900 dark:hover:bg-white/5 dark:hover:text-slate-100'
+              }`}
+            >
+              {activeTab === 'inicio' && (
+                <motion.div
+                  layoutId="activeSidebarPill"
+                  transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                  className="absolute inset-0 rounded-2xl border border-emerald-500/30 bg-emerald-500/12 text-emerald-700 shadow-2xs dark:text-emerald-300"
+                />
+              )}
+              <span className="relative z-10 flex items-center gap-3">
+                <Home className="h-5 w-5 shrink-0" />
+                {!sidebarCollapsed && <span className="truncate">Inicio</span>}
+              </span>
+            </button>
+          )}
+
+          {/* Control Verduras (menu desplegable con submenus) */}
+          {verdurasSubItems.length > 0 && (
+            <div className="space-y-1">
+              <button
+                type="button"
+                title={sidebarCollapsed ? 'Control Verduras' : undefined}
+                onClick={() => {
+                  if (sidebarCollapsed) {
+                    setActiveTab(verdurasSubItems[0].id);
+                  } else {
+                    setVerdurasMenuOpen((o) => !o);
+                  }
+                }}
+                className={`flex w-full items-center rounded-2xl py-2.5 text-sm transition-colors ${
+                  sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3.5 text-left'
+                } ${
+                  verdurasSubItems.some((s) => s.id === activeTab)
+                    ? 'bg-emerald-500/10 font-bold text-emerald-800 dark:text-emerald-300'
+                    : 'text-slate-600 hover:bg-slate-900/5 hover:text-slate-900 dark:hover:bg-white/5 dark:hover:text-slate-100'
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  <Leaf className="h-5 w-5 shrink-0" />
+                  {!sidebarCollapsed && <span className="truncate">Control Verduras</span>}
+                </span>
+                {!sidebarCollapsed && (
+                  <ChevronDown
+                    className={`h-4 w-4 shrink-0 transition-transform ${
+                      verdurasMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                )}
+              </button>
+
+              {!sidebarCollapsed && verdurasMenuOpen && (
+                <div className="ml-4 space-y-0.5 border-l-2 border-emerald-200/80 pl-2.5 dark:border-emerald-500/25">
+                  {verdurasSubItems.map((sub) => {
+                    const active = activeTab === sub.id;
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => setActiveTab(sub.id)}
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs transition ${
+                          active
+                            ? 'bg-emerald-600 font-bold text-white shadow-2xs'
+                            : 'text-slate-600 hover:bg-slate-900/5 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/5'
+                        }`}
+                      >
+                        {sub.icon}
+                        <span className="truncate">{sub.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Resto de ventanas principales */}
+          {mainNavItems.map((item) => {
             const active = activeTab === item.id;
             return (
               <button
@@ -1333,7 +1604,7 @@ export function App() {
           {/* Desktop current section title */}
           <div className="hidden items-center gap-2 md:flex">
             <span className="text-sm font-bold text-slate-800">
-              {desktopNavItems.find((n) => n.id === activeTab)?.label ?? 'Control Verduras'}
+              {currentSectionLabel}
             </span>
           </div>
 
@@ -1386,13 +1657,27 @@ export function App() {
             {/* User switcher pill */}
             <button
               type="button"
-              onClick={handleQuickChangeUserName}
+              onClick={security.enabled ? undefined : handleQuickChangeUserName}
               className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-100"
-              title="Cambiar nombre de usuario / estación"
+              title={security.enabled ? `Sesión: ${currentUser?.displayName}` : 'Cambiar nombre de usuario / estación'}
             >
               <User className="h-3.5 w-3.5 text-emerald-700" />
-              <span className="max-w-24 truncate">{userName || 'Usuario'}</span>
+              <span className="max-w-24 truncate">
+                {security.enabled && currentUser ? currentUser.displayName : userName || 'Usuario'}
+              </span>
             </button>
+
+            {security.enabled && currentUser && (
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
+                title="Cerrar sesión"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Salir</span>
+              </button>
+            )}
 
             {/* Dark/Light switch */}
             <button
@@ -1429,7 +1714,35 @@ export function App() {
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
               >
-                {activeTab === 'inicio' && (
+                {activeTab === 'inicio' && hasPerm('inicio') && (
+                  <HomeOverviewView
+                    userName={currentUser?.displayName || userName || 'Usuario'}
+                    userRoleLabel={
+                      currentUser?.role === 'admin'
+                        ? 'Administrador'
+                        : security.enabled
+                          ? 'Operador'
+                          : isHostServer
+                            ? 'Servidor Principal'
+                            : 'Estación'
+                    }
+                    permissions={effectivePerms}
+                    securityEnabled={security.enabled}
+                    canUpdateData={canUpdateData}
+                    connectionLabel={lanBadgeText}
+                    a2Meta={a2Meta}
+                    salesMeta={salesMeta}
+                    movements={movements}
+                    comparisons={priceComparisons}
+                    meatReconciliations={meatReconciliations}
+                    cashMarkets={cashMarkets}
+                    cashMovements={cashMovements}
+                    onNavigate={setActiveTab}
+                    onOpenDataSync={() => setA2SyncModalOpen(true)}
+                  />
+                )}
+
+                {activeTab === 'verduras_resumen' && hasPerm('verdurasResumen') && (
                   <DashboardView
                     movements={movements}
                     productCount={products.length}
@@ -1439,7 +1752,7 @@ export function App() {
                   />
                 )}
 
-                {activeTab === 'merma' && (
+                {activeTab === 'merma' && hasPerm('merma') && (
                   <MovementEntryView
                     type="merma"
                     products={products}
@@ -1454,7 +1767,7 @@ export function App() {
                   />
                 )}
 
-                {activeTab === 'recepcion' && (
+                {activeTab === 'recepcion' && hasPerm('recepcion') && (
                   <MovementEntryView
                     type="recepcion"
                     supplier={recepcionSupplier}
@@ -1471,7 +1784,7 @@ export function App() {
                   />
                 )}
 
-                {activeTab === 'excel' && (
+                {activeTab === 'excel' && hasPerm('excel') && (
                   <ExportView
                     movements={movements}
                     products={products}
@@ -1480,10 +1793,10 @@ export function App() {
                   />
                 )}
 
-                {activeTab === 'comparacion' && (
+                {activeTab === 'comparacion' && hasPerm('comparacion') && (
                   <PriceComparisonView
                     lanBaseUrl={lanBaseUrl}
-                    canUpdateData={isHostServer}
+                    canUpdateData={canUpdateData}
                     a2Meta={a2Meta}
                     a2CatalogVersion={a2CatalogVersion}
                     products={products}
@@ -1497,7 +1810,7 @@ export function App() {
                   />
                 )}
 
-                {activeTab === 'carne' && (
+                {activeTab === 'carne' && hasPerm('carne') && (
                   <MeatReconciliationView
                     lanBaseUrl={lanBaseUrl}
                     salesMeta={salesMeta}
@@ -1510,10 +1823,10 @@ export function App() {
                   />
                 )}
 
-                {activeTab === 'ventas' && (
+                {activeTab === 'ventas' && hasPerm('ventas') && (
                   <SalesRegistryView
                     lanBaseUrl={lanBaseUrl}
-                    canUpdateData={isHostServer}
+                    canUpdateData={canUpdateData}
                     a2Meta={a2Meta}
                     salesMeta={salesMeta}
                     salesVersion={salesVersion}
@@ -1522,7 +1835,20 @@ export function App() {
                   />
                 )}
 
-                {activeTab === 'catalogo' && (
+                {activeTab === 'efectivo' && hasPerm('efectivo') && (
+                  <CashControlView
+                    markets={cashMarkets}
+                    movements={cashMovements}
+                    userName={currentUser?.displayName || userName}
+                    onAddMarket={handleAddCashMarket}
+                    onDeleteMarket={handleDeleteCashMarket}
+                    onAddMovement={handleAddCashMovement}
+                    onDeleteMovement={handleDeleteCashMovement}
+                    onNotify={showToast}
+                  />
+                )}
+
+                {activeTab === 'catalogo' && hasPerm('catalogo') && (
                   <CatalogView
                     products={products}
                     costHistory={costHistory}
@@ -1531,14 +1857,14 @@ export function App() {
                     onDeleteProduct={handleDeleteProduct}
                     onOpenCostHistory={setCostModalProduct}
                     onOpenA2Sync={() => setA2SyncModalOpen(true)}
-                    canUpdateData={isHostServer}
+                    canUpdateData={canUpdateData}
                     onNotify={showToast}
                   />
                 )}
 
-                {activeTab === 'usuarios' && (
+                {activeTab === 'usuarios' && hasPerm('usuarios') && (
                   <UsersPermissionsView
-                    canManageSecurity={isHostServer}
+                    canManageSecurity={canManageSecurity}
                     security={security}
                     onToggleEnabled={handleToggleSecurity}
                     onCreateUser={handleCreateUser}
@@ -1548,7 +1874,7 @@ export function App() {
                   />
                 )}
 
-                {activeTab === 'historial' && (
+                {activeTab === 'historial' && hasPerm('historial') && (
                   <HistoryView
                     movements={movements}
                     onEditMovement={handleEditMovement}
@@ -1557,7 +1883,7 @@ export function App() {
                   />
                 )}
 
-                {activeTab === 'red' && (
+                {activeTab === 'red' && hasPerm('red') && (
                   <LanSettingsView
                     isElectron={isElectron}
                     config={lanConfig}
@@ -1652,7 +1978,7 @@ export function App() {
         {/* Data Sync Modal */}
         <A2SyncModal
           isOpen={a2SyncModalOpen}
-          canUpdateData={isHostServer}
+          canUpdateData={canUpdateData}
           lanBaseUrl={lanBaseUrl}
           lastA2Folder={lanConfig?.lastA2Folder}
           a2Meta={a2Meta}

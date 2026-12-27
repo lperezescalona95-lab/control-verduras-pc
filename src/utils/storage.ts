@@ -1,6 +1,8 @@
 import { INITIAL_VENEZUELA_PRODUCTS } from '../data/venezuelaProducts';
 import { INITIAL_MEAT_CUTS } from '../data/meatCuts';
 import type {
+  CashMarket,
+  CashMovement,
   CostRecord,
   MeatCutTemplate,
   MeatReconciliation,
@@ -15,6 +17,8 @@ const COSTS_KEY = 'control_verduras_costs_v1';
 const COMPARISONS_KEY = 'control_verduras_comparisons_v1';
 const MEAT_RECS_KEY = 'control_verduras_meat_recs_v1';
 const MEAT_CUTS_KEY = 'control_verduras_meat_cuts_v1';
+const CASH_MARKETS_KEY = 'control_verduras_cash_markets_v1';
+const CASH_MOVEMENTS_KEY = 'control_verduras_cash_movements_v1';
 
 export function getTodayISO(): string {
   const now = new Date();
@@ -192,6 +196,44 @@ export function loadMeatCutsCatalog(): MeatCutTemplate[] {
 export function saveMeatCutsCatalog(cuts: MeatCutTemplate[]): void {
   try {
     localStorage.setItem(MEAT_CUTS_KEY, JSON.stringify(cuts));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadCashMarkets(): CashMarket[] {
+  try {
+    const raw = localStorage.getItem(CASH_MARKETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCashMarkets(markets: CashMarket[]): void {
+  try {
+    localStorage.setItem(CASH_MARKETS_KEY, JSON.stringify(markets));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadCashMovements(): CashMovement[] {
+  try {
+    const raw = localStorage.getItem(CASH_MOVEMENTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCashMovements(movements: CashMovement[]): void {
+  try {
+    localStorage.setItem(CASH_MOVEMENTS_KEY, JSON.stringify(movements));
   } catch {
     // ignore
   }
