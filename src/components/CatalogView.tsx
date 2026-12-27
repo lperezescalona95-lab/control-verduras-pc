@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, History, Percent, Plus, Search, Trash2, X } from 'lucide-react';
+import { Check, FolderSync, History, Percent, Plus, Search, Trash2, X } from 'lucide-react';
 import type { CostRecord, Product, ProductCategory, UnitType } from '../types';
 import { PRODUCT_CATEGORIES, UNIT_OPTIONS } from '../data/venezuelaProducts';
 import { formatCost, generateId, getLatestCost, normalizeText } from '../utils/storage';
@@ -14,6 +14,7 @@ interface CatalogViewProps {
   ) => void;
   onDeleteProduct: (id: string) => void;
   onOpenCostHistory: (product: Product) => void;
+  onOpenA2Sync?: () => void;
   onNotify: (message: string, variant?: 'success' | 'error') => void;
 }
 
@@ -24,6 +25,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   onUpdateProduct,
   onDeleteProduct,
   onOpenCostHistory,
+  onOpenA2Sync,
   onNotify,
 }) => {
   const [search, setSearch] = useState('');
@@ -104,19 +106,31 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
   return (
     <div className="space-y-4 pb-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-lg font-bold text-slate-900">Lista de Verduras y Costos</h2>
           <p className="text-xs text-slate-500">{products.length} productos disponibles</p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowAddForm((v) => !v)}
-          className="flex items-center gap-1.5 rounded-2xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800"
-        >
-          <Plus className="h-4 w-4" />
-          Nueva
-        </button>
+        <div className="flex items-center gap-2">
+          {onOpenA2Sync && (
+            <button
+              type="button"
+              onClick={onOpenA2Sync}
+              className="flex items-center gap-1.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 shadow-xs transition hover:bg-emerald-100"
+            >
+              <FolderSync className="h-4 w-4" />
+              Actualizar desde a2
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowAddForm((v) => !v)}
+            className="flex items-center gap-1.5 rounded-2xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800"
+          >
+            <Plus className="h-4 w-4" />
+            Nueva
+          </button>
+        </div>
       </div>
 
       {/* Add new product form */}
@@ -224,6 +238,12 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
         {filtered.map((p) => {
           const latestCost = getLatestCost(costHistory, p.id);
           const isEditingUtil = editingUtilityId === p.id;
+          const computedSalePrice =
+            p.salePrice !== undefined
+              ? p.salePrice
+              : latestCost && p.utilityPercent !== undefined
+                ? Number((latestCost.cost * (1 + p.utilityPercent / 100)).toFixed(2))
+                : undefined;
           return (
             <div
               key={p.id}
@@ -231,7 +251,17 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold text-slate-800">{p.name}</p>
+                  <div className="flex items-center gap-1.5">
+                    <p className="truncate text-sm font-bold text-slate-800">{p.name}</p>
+                    {p.a2Code && (
+                      <span
+                        title={`Vinculado con a2 (${p.a2Code})`}
+                        className="shrink-0 rounded bg-sky-100 px-1 py-0.5 text-[9px] font-extrabold text-sky-800"
+                      >
+                        a2
+                      </span>
+                    )}
+                  </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                     <span className="text-[11px] text-slate-500">
                       {p.category} · {p.defaultUnit}
@@ -257,6 +287,11 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                     >
                       {p.utilityPercent !== undefined ? `Util: ${p.utilityPercent}%` : 'Sin util.'}
                     </button>
+                    {computedSalePrice !== undefined && computedSalePrice > 0 && (
+                      <span className="rounded-md bg-purple-50 px-1.5 py-0.5 text-[10px] font-bold text-purple-700">
+                        Venta: {formatCost(computedSalePrice)}
+                      </span>
+                    )}
                   </div>
                 </div>
 

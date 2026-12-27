@@ -1,10 +1,11 @@
-const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const zlib = require('zlib');
 const { autoUpdater } = require('electron-updater');
 const { startLanServer, getLocalIPv4Addresses } = require('./lanServer.cjs');
+const { readA2Folder } = require('./a2Reader.cjs');
 
 let mainWindow = null;
 let lanServerHandle = null;
@@ -33,6 +34,7 @@ const DEFAULT_CONFIG = {
   userName: '',
   configured: false,
   minimizeToTray: true,
+  lastA2Folder: '',
 };
 
 function crc32(buf) {
@@ -345,6 +347,89 @@ app.whenReady().then(async () => {
   ipcMain.handle('get-network-info', () => {
     const cfg = loadConfig();
     return getNetworkInfo(cfg);
+  });
+
+  ipcMain.handle('select-a2-folder', async (_event, defaultPath) => {
+    const initialPath =
+      typeof defaultPath === 'string' && defaultPath.trim() && fs.existsSync(defaultPath.trim())
+        ? defaultPath.trim()
+        : undefined;
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Seleccionar carpeta con copia de datos a2 (Empre001\\Data)',
+      defaultPath: initialPath,
+      properties: ['openDirectory'],
+    });
+    if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+      return { canceled: true, folderPath: '' };
+    }
+    return { canceled: false, folderPath: result.filePaths[0] };
+  });
+
+  ipcMain.handle('import-a2-folder', async (_event, payload) => {
+    const folderPath = payload && typeof payload.folderPath === 'string' ? payload.folderPath.trim() : '';
+    const lanBaseUrl = payload && typeof payload.lanBaseUrl === 'string' ? payload.lanBaseUrl.trim() : '';
+
+    if (!folderPath) {
+      throw new Error('No se seleccionó ninguna carpeta.');
+    }
+
+    const parsed = readA2Folder(folderPath);
+    const mergedCfg = {
+      ...DEFAULT_CONFIG,
+      ...loadConfig(),
+      lastA2Folder: folderPath,
+    };
+    saveConfigToDisk(mergedCfg);
+
+    // En PC Principal (Host): importar directo en memoria sin pasar 13k items por IPC/HTTP
+    if (lanServerHandle && typeof lanServerHandle.importA2Catalog === 'function') {
+      const imported = lanServerHandle.importA2Catalog({
+        items: parsed.items,
+        meta: parsed.meta,
+      });
+      return {
+        ok: true,
+        meta: imported.meta,
+        verdurasItems: imported.verdurasItems,
+        comparisonsUpdated: Boolean(imported.comparisonsUpdated),
+        lastA2Folder: folderPath,
+      };
+    }
+
+    // En Cliente PC conectado por LAN: subir directamente desde Main al servidor LAN
+    if (lanBaseUrl) {
+      const res = await fetch(`${lanBaseUrl}/api/a2-catalog/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: parsed.items, meta: parsed.meta }),
+      });
+      if (!res.ok) {
+        let errText = `Error HTTP ${res.status} al enviar catálogo a la PC Principal.`;
+        try {
+          const errJson = await res.json();
+          if (errJson && errJson.error) errText = errJson.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(errText);
+      }
+      const data = await res.json();
+      return {
+        ok: true,
+        meta: data.meta || parsed.meta,
+        verdurasItems: Array.isArray(data.verdurasItems) ? data.verdurasItems : parsed.verdurasItems,
+        comparisonsUpdated: Boolean(data.comparisonsUpdated),
+        lastA2Folder: folderPath,
+      };
+    }
+
+    return {
+      ok: true,
+      meta: parsed.meta,
+      verdurasItems: parsed.verdurasItems,
+      comparisonsUpdated: false,
+      lastA2Folder: folderPath,
+    };
   });
 
   ipcMain.handle('check-for-updates', async () => {

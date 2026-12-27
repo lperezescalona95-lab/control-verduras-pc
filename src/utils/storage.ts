@@ -1,9 +1,10 @@
 import { INITIAL_VENEZUELA_PRODUCTS } from '../data/venezuelaProducts';
-import type { CostRecord, Movement, Product } from '../types';
+import type { CostRecord, Movement, PriceComparisonList, Product } from '../types';
 
 const PRODUCTS_KEY = 'control_verduras_products_v2';
 const MOVEMENTS_KEY = 'control_verduras_movements_v1';
 const COSTS_KEY = 'control_verduras_costs_v1';
+const COMPARISONS_KEY = 'control_verduras_comparisons_v1';
 
 export function getTodayISO(): string {
   const now = new Date();
@@ -126,4 +127,23 @@ export function getLatestCost(
   productId: string
 ): CostRecord | undefined {
   return getProductCostHistory(costs, productId)[0];
+}
+
+export function loadPriceComparisons(): PriceComparisonList[] {
+  try {
+    const raw = localStorage.getItem(COMPARISONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePriceComparisons(lists: PriceComparisonList[]): void {
+  try {
+    localStorage.setItem(COMPARISONS_KEY, JSON.stringify(lists));
+  } catch {
+    // ignore quota errors
+  }
 }

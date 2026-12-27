@@ -13,10 +13,12 @@ import {
   Network,
   PanelLeftClose,
   PanelLeftOpen,
+  Scale,
   Sun,
   User,
 } from 'lucide-react';
 import type {
+  A2CatalogMeta,
   ConnectedLanUser,
   CostRecord,
   LanAppState,
@@ -24,11 +26,13 @@ import type {
   Movement,
   MovementType,
   NetworkInfo,
+  PriceComparisonList,
   Product,
   Supplier,
   TabId,
   UnitType,
   UpdateStatus,
+  VerduraA2SyncUpdate,
 } from './types';
 import { INITIAL_VENEZUELA_PRODUCTS } from './data/venezuelaProducts';
 import {
@@ -39,19 +43,26 @@ import {
   getTodayISO,
   loadCostHistory,
   loadMovements,
+  loadPriceComparisons,
   loadProducts,
   saveCostHistory,
   saveMovements,
+  savePriceComparisons,
   saveProducts,
 } from './utils/storage';
 import {
   apiAddCost,
   apiAddMovement,
   apiAddProduct,
+  apiApplyA2Verduras,
+  apiDeleteComparison,
   apiDeleteCost,
   apiDeleteMovement,
   apiDeleteProduct,
+  apiGetA2Meta,
+  apiSaveComparison,
   apiSeedProducts,
+  apiUpdateComparison,
   apiUpdateMovement,
   apiUpdateProduct,
   buildLanBaseUrl,
@@ -77,6 +88,8 @@ import { LanSettingsView } from './components/LanSettingsView';
 import { LanSetupModal } from './components/LanSetupModal';
 import { EntryModal } from './components/EntryModal';
 import { CostHistoryModal } from './components/CostHistoryModal';
+import { A2SyncModal } from './components/A2SyncModal';
+import { PriceComparisonView } from './components/PriceComparisonView';
 
 const LOCAL_USER_KEY = 'control_verduras_user_v1';
 
@@ -87,6 +100,12 @@ export function App() {
   const [products, setProducts] = useState<Product[]>(() => loadProducts());
   const [movements, setMovements] = useState<Movement[]>(() => loadMovements());
   const [costHistory, setCostHistory] = useState<CostRecord[]>(() => loadCostHistory());
+  const [priceComparisons, setPriceComparisons] = useState<PriceComparisonList[]>(() =>
+    loadPriceComparisons()
+  );
+  const [a2Meta, setA2Meta] = useState<A2CatalogMeta | null>(null);
+  const [a2CatalogVersion, setA2CatalogVersion] = useState(0);
+  const [a2SyncModalOpen, setA2SyncModalOpen] = useState(false);
 
   const [mermaDate, setMermaDate] = useState<string>(() => getTodayISO());
   const [recepcionDate, setRecepcionDate] = useState<string>(() => getTodayISO());
@@ -199,6 +218,10 @@ export function App() {
   }, [costHistory]);
 
   useEffect(() => {
+    savePriceComparisons(priceComparisons);
+  }, [priceComparisons]);
+
+  useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 2800);
     return () => clearTimeout(t);
@@ -208,6 +231,7 @@ export function App() {
     if (Array.isArray(state.products)) setProducts(state.products);
     if (Array.isArray(state.movements)) setMovements(state.movements);
     if (Array.isArray(state.costHistory)) setCostHistory(state.costHistory);
+    if (Array.isArray(state.priceComparisons)) setPriceComparisons(state.priceComparisons);
   }, []);
 
   const syncPendingQueue = useCallback(
@@ -324,6 +348,14 @@ export function App() {
         }
       });
 
+    apiGetA2Meta(lanBaseUrl)
+      .then((meta) => {
+        if (!cancelled && meta) setA2Meta(meta);
+      })
+      .catch(() => {
+        // ignore
+      });
+
     const wsHandle = connectLanWebSocket(lanBaseUrl, {
       identity: identityRef.current,
       onState: (state) => {
@@ -340,6 +372,12 @@ export function App() {
       },
       onClientsChange: (users) => {
         if (!cancelled) setConnectedUsers(users);
+      },
+      onA2CatalogUpdated: (meta) => {
+        if (!cancelled) {
+          setA2Meta(meta);
+          setA2CatalogVersion((v) => v + 1);
+        }
       },
     });
     lanWsRef.current = wsHandle;
@@ -762,6 +800,110 @@ export function App() {
     setProducts((prev) => prev.filter((p) => p.id !== id));
   };
 
+  const handleA2Imported = useCallback(
+    (result: { meta: A2CatalogMeta; lastA2Folder: string; comparisonsUpdated: boolean }) => {
+      setA2Meta(result.meta);
+      setA2CatalogVersion((v) => v + 1);
+      setLanConfig((prev) =>
+        prev ? { ...prev, lastA2Folder: result.lastA2Folder } : prev
+      );
+      if (result.comparisonsUpdated && lanBaseUrl) {
+        fetchLanState(lanBaseUrl)
+          .then((st) => applyLanState(st))
+          .catch(() => {
+            // ignore
+          });
+      }
+    },
+    [lanBaseUrl, applyLanState]
+  );
+
+  const handleApplyA2Verduras = async (updates: VerduraA2SyncUpdate[]) => {
+    if (lanBaseUrl) {
+      const res = await apiApplyA2Verduras(lanBaseUrl, updates);
+      applyLanState(res.state);
+      showToast(`${res.updatedCount} verduras actualizadas desde a2.`);
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const today = getTodayISO();
+    const updMap = new Map(updates.map((u) => [u.productId, u]));
+    setProducts((prev) =>
+      prev.map((p) => {
+        const u = updMap.get(p.id);
+        if (!u) return p;
+        return {
+          ...p,
+          a2Code: u.a2Code,
+          utilityPercent: u.utilityPercent,
+          salePrice: u.salePrice,
+        };
+      })
+    );
+    const addedCosts: CostRecord[] = updates
+      .filter((u) => u.cost > 0)
+      .map((u) => ({
+        id: generateId(),
+        productId: u.productId,
+        cost: u.cost,
+        date: u.date || today,
+        createdBy: u.createdBy || 'Sync a2',
+        createdAt: nowIso,
+      }));
+    if (addedCosts.length > 0) {
+      setCostHistory((prev) => [...addedCosts, ...prev]);
+    }
+    showToast(`${updates.length} verduras actualizadas desde a2.`);
+  };
+
+  const handleSaveComparison = async (list: PriceComparisonList) => {
+    setPriceComparisons((prev) => {
+      const exists = prev.some((c) => c.id === list.id);
+      return exists ? prev.map((c) => (c.id === list.id ? list : c)) : [list, ...prev];
+    });
+    if (lanBaseUrl) {
+      try {
+        const nextState = await apiSaveComparison(lanBaseUrl, list);
+        applyLanState(nextState);
+      } catch {
+        showToast('Lista guardada localmente (LAN no disponible).', 'error');
+      }
+    }
+  };
+
+  const handleUpdateComparison = async (
+    id: string,
+    patch: Partial<
+      Pick<PriceComparisonList, 'title' | 'ourMarketName' | 'competitorName' | 'items' | 'updatedAt'>
+    >
+  ) => {
+    const updatedAt = patch.updatedAt || new Date().toISOString();
+    setPriceComparisons((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, ...patch, updatedAt } : c))
+    );
+    if (lanBaseUrl) {
+      try {
+        const nextState = await apiUpdateComparison(lanBaseUrl, id, { ...patch, updatedAt });
+        applyLanState(nextState);
+      } catch {
+        showToast('Cambio guardado localmente (sin conexión LAN).', 'error');
+      }
+    }
+  };
+
+  const handleDeleteComparison = async (id: string) => {
+    setPriceComparisons((prev) => prev.filter((c) => c.id !== id));
+    if (lanBaseUrl) {
+      try {
+        const nextState = await apiDeleteComparison(lanBaseUrl, id);
+        applyLanState(nextState);
+      } catch {
+        showToast('Eliminado localmente (sin conexión LAN).', 'error');
+      }
+    }
+  };
+
   const desktopNavItems: {
     id: TabId;
     label: string;
@@ -796,6 +938,13 @@ export function App() {
         icon: <FileSpreadsheet className="h-5 w-5 shrink-0" />,
         activeClass:
           'bg-teal-500/12 text-teal-700 border-teal-500/30 dark:text-teal-300',
+      },
+      {
+        id: 'comparacion',
+        label: 'Comparar Precios',
+        icon: <Scale className="h-5 w-5 shrink-0" />,
+        activeClass:
+          'bg-sky-500/12 text-sky-700 border-sky-500/30 dark:text-sky-300',
       },
       {
         id: 'historial',
@@ -846,6 +995,12 @@ export function App() {
       label: 'Excel',
       icon: <FileSpreadsheet className="h-5 w-5" />,
       activeClass: 'text-teal-700',
+    },
+    {
+      id: 'comparacion',
+      label: 'Precios',
+      icon: <Scale className="h-5 w-5" />,
+      activeClass: 'text-sky-700',
     },
     {
       id: 'catalogo',
@@ -1158,6 +1313,22 @@ export function App() {
                   />
                 )}
 
+                {activeTab === 'comparacion' && (
+                  <PriceComparisonView
+                    lanBaseUrl={lanBaseUrl}
+                    a2Meta={a2Meta}
+                    a2CatalogVersion={a2CatalogVersion}
+                    products={products}
+                    costHistory={costHistory}
+                    comparisons={priceComparisons}
+                    onOpenA2Sync={() => setA2SyncModalOpen(true)}
+                    onSaveComparison={handleSaveComparison}
+                    onUpdateComparison={handleUpdateComparison}
+                    onDeleteComparison={handleDeleteComparison}
+                    onNotify={showToast}
+                  />
+                )}
+
                 {activeTab === 'catalogo' && (
                   <CatalogView
                     products={products}
@@ -1166,6 +1337,7 @@ export function App() {
                     onUpdateProduct={handleUpdateProduct}
                     onDeleteProduct={handleDeleteProduct}
                     onOpenCostHistory={setCostModalProduct}
+                    onOpenA2Sync={() => setA2SyncModalOpen(true)}
                     onNotify={showToast}
                   />
                 )}
@@ -1208,7 +1380,7 @@ export function App() {
 
         {/* Mobile Bottom Navigation Bar (hidden on desktop md+) */}
         <nav className="glass-header safe-bottom fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200/70 px-2 pt-1.5 md:hidden">
-          <div className="mx-auto grid max-w-md grid-cols-5 gap-1">
+          <div className="mx-auto grid max-w-md grid-cols-6 gap-1">
             {mobileNavItems.map((item) => {
               const isActive =
                 activeTab === item.id || (activeTab === 'historial' && item.id === 'inicio');
@@ -1269,6 +1441,22 @@ export function App() {
           onClose={() => setCostModalProduct(null)}
           onAddCost={handleAddCostRecord}
           onDeleteCost={handleDeleteCostRecord}
+        />
+
+        {/* a2 Software Sync Modal */}
+        <A2SyncModal
+          isOpen={a2SyncModalOpen}
+          isElectron={isElectron}
+          lanBaseUrl={lanBaseUrl}
+          lastA2Folder={lanConfig?.lastA2Folder}
+          a2Meta={a2Meta}
+          products={products}
+          costHistory={costHistory}
+          userName={userName}
+          onClose={() => setA2SyncModalOpen(false)}
+          onA2Imported={handleA2Imported}
+          onApplyVerduras={handleApplyA2Verduras}
+          onNotify={showToast}
         />
 
         {/* Toast Notification */}

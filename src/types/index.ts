@@ -16,6 +16,87 @@ export interface Product {
   category: ProductCategory;
   defaultUnit: UnitType;
   utilityPercent?: number;
+  salePrice?: number;
+  a2Code?: string;
+}
+
+export interface A2CategorySummary {
+  code: string;
+  name: string;
+  count: number;
+}
+
+export interface A2CatalogMeta {
+  totalCount: number;
+  verdurasCount: number;
+  generalCount: number;
+  importedAt: string;
+  sourcePath: string;
+  categories: A2CategorySummary[];
+}
+
+export interface A2Product {
+  code: string;
+  reference: string;
+  name: string;
+  brand: string;
+  categoryCode: string;
+  categoryName: string;
+  isVerdura: boolean;
+  isWeight: boolean;
+  isExempt: boolean;
+  taxRate: number;
+  cost: number;
+  utilityPercent: number;
+  salePrice: number;
+}
+
+export interface A2SearchResponse {
+  items: A2Product[];
+  total: number;
+  page: number;
+  totalPages: number;
+  limit: number;
+}
+
+export interface A2ImportResult {
+  ok: boolean;
+  meta: A2CatalogMeta;
+  verdurasItems: A2Product[];
+  comparisonsUpdated: boolean;
+  lastA2Folder: string;
+}
+
+export interface VerduraA2SyncUpdate {
+  productId: string;
+  a2Code: string;
+  cost: number;
+  utilityPercent: number;
+  salePrice: number;
+  date?: string;
+  createdBy?: string;
+}
+
+export interface PriceComparisonItem {
+  id: string;
+  productId?: string;
+  a2Code?: string;
+  name: string;
+  categoryName?: string;
+  ourPrice: number;
+  cost: number;
+  competitorPrice: number;
+  updatedAt: string;
+}
+
+export interface PriceComparisonList {
+  id: string;
+  title: string;
+  ourMarketName: string;
+  competitorName: string;
+  items: PriceComparisonItem[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ConnectedLanUser {
@@ -54,7 +135,15 @@ export interface Movement {
   createdAt: string; // ISO timestamp
 }
 
-export type TabId = 'inicio' | 'merma' | 'recepcion' | 'excel' | 'catalogo' | 'historial' | 'red';
+export type TabId =
+  | 'inicio'
+  | 'merma'
+  | 'recepcion'
+  | 'excel'
+  | 'comparacion'
+  | 'catalogo'
+  | 'historial'
+  | 'red';
 
 export type LanRole = 'host' | 'client';
 
@@ -65,6 +154,7 @@ export interface LanConfig {
   userName: string;
   configured: boolean;
   minimizeToTray?: boolean;
+  lastA2Folder?: string;
 }
 
 export interface NetworkInfo {
@@ -85,6 +175,7 @@ export interface LanAppState {
   products: Product[];
   movements: Movement[];
   costHistory: CostRecord[];
+  priceComparisons?: PriceComparisonList[];
   updatedAt?: string;
 }
 

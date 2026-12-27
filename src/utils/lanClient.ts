@@ -1,12 +1,17 @@
 import type {
+  A2CatalogMeta,
+  A2Product,
+  A2SearchResponse,
   ConnectedLanUser,
   CostRecord,
   LanAppState,
   LanConfig,
   Movement,
+  PriceComparisonList,
   Product,
   ProductCategory,
   UnitType,
+  VerduraA2SyncUpdate,
 } from '../types';
 
 export type LanConnectionStatus = 'local' | 'connecting' | 'connected' | 'reconnecting';
@@ -213,11 +218,90 @@ export async function apiResetProducts(baseUrl: string, products: Product[]): Pr
 
 export async function apiRestoreBackup(
   baseUrl: string,
-  data: { products: Product[]; movements: Movement[]; costHistory: CostRecord[] }
+  data: {
+    products: Product[];
+    movements: Movement[];
+    costHistory: CostRecord[];
+    priceComparisons?: PriceComparisonList[];
+  }
 ): Promise<LanAppState> {
   return requestJson<LanAppState>(`${baseUrl}/api/backup/restore`, {
     method: 'POST',
     body: JSON.stringify(data),
+  });
+}
+
+export async function apiGetA2Meta(baseUrl: string): Promise<A2CatalogMeta | null> {
+  return requestJson<A2CatalogMeta | null>(`${baseUrl}/api/a2-catalog/meta`);
+}
+
+export async function apiSearchA2Catalog(
+  baseUrl: string,
+  params: {
+    q?: string;
+    category?: string;
+    scope?: 'all' | 'general' | 'verduras';
+    page?: number;
+    limit?: number;
+  },
+  signal?: AbortSignal
+): Promise<A2SearchResponse> {
+  const qs = new URLSearchParams();
+  if (params.q) qs.set('q', params.q);
+  if (params.category && params.category !== 'all') qs.set('category', params.category);
+  if (params.scope && params.scope !== 'all') qs.set('scope', params.scope);
+  qs.set('page', String(params.page || 1));
+  qs.set('limit', String(Math.min(50, Math.max(1, params.limit || 50))));
+  return requestJson<A2SearchResponse>(`${baseUrl}/api/a2-catalog/search?${qs.toString()}`, {
+    signal,
+  });
+}
+
+export async function apiGetA2Verduras(
+  baseUrl: string
+): Promise<{ items: A2Product[]; meta: A2CatalogMeta | null }> {
+  return requestJson<{ items: A2Product[]; meta: A2CatalogMeta | null }>(
+    `${baseUrl}/api/a2-catalog/verduras`
+  );
+}
+
+export async function apiApplyA2Verduras(
+  baseUrl: string,
+  updates: VerduraA2SyncUpdate[]
+): Promise<{ state: LanAppState; updatedCount: number }> {
+  return requestJson<{ state: LanAppState; updatedCount: number }>(
+    `${baseUrl}/api/a2-catalog/apply-verduras`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ updates }),
+    }
+  );
+}
+
+export async function apiSaveComparison(
+  baseUrl: string,
+  list: PriceComparisonList
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/comparisons`, {
+    method: 'POST',
+    body: JSON.stringify(list),
+  });
+}
+
+export async function apiUpdateComparison(
+  baseUrl: string,
+  id: string,
+  patch: Partial<Pick<PriceComparisonList, 'title' | 'ourMarketName' | 'competitorName' | 'items' | 'updatedAt'>>
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/comparisons/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function apiDeleteComparison(baseUrl: string, id: string): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/comparisons/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
   });
 }
 
@@ -239,6 +323,7 @@ export function connectLanWebSocket(
     onStatusChange: (status: LanConnectionStatus) => void;
     onClientsCount?: (count: number) => void;
     onClientsChange?: (users: ConnectedLanUser[]) => void;
+    onA2CatalogUpdated?: (meta: A2CatalogMeta | null) => void;
     identity?: LanClientIdentity;
   }
 ): LanWebSocketHandle {
@@ -293,6 +378,8 @@ export function connectLanWebSocket(
           if (Array.isArray(msg.users)) {
             callbacks.onClientsChange?.(msg.users);
           }
+        } else if (msg?.type === 'a2-catalog-updated') {
+          callbacks.onA2CatalogUpdated?.(msg.meta || null);
         }
       } catch {
         // ignore malformed message
