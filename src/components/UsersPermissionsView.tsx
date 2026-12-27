@@ -1,0 +1,525 @@
+import React, { useState } from 'react';
+import {
+  Check,
+  KeyRound,
+  Lock,
+  Plus,
+  Shield,
+  ShieldOff,
+  Trash2,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import type { AppUser, SecuritySettings, UserPermissions } from '../types';
+
+interface UsersPermissionsViewProps {
+  canManageSecurity: boolean;
+  security: SecuritySettings;
+  onToggleEnabled: (enabled: boolean) => Promise<void>;
+  onCreateUser: (payload: {
+    username: string;
+    displayName: string;
+    password: string;
+    role: 'admin' | 'operator';
+    permissions: UserPermissions;
+  }) => Promise<void>;
+  onUpdateUser: (
+    id: string,
+    patch: {
+      displayName?: string;
+      password?: string;
+      role?: 'admin' | 'operator';
+      active?: boolean;
+      permissions?: UserPermissions;
+    }
+  ) => Promise<void>;
+  onDeleteUser: (id: string) => Promise<void>;
+  onNotify: (message: string, variant?: 'success' | 'error') => void;
+}
+
+const PERMISSION_LABELS: { key: keyof UserPermissions; label: string }[] = [
+  { key: 'merma', label: 'Cargar Merma' },
+  { key: 'recepcion', label: 'Recepción' },
+  { key: 'excel', label: 'Exportar Excel' },
+  { key: 'comparacion', label: 'Comparar Precios' },
+  { key: 'carne', label: 'Cuadre de Carne' },
+  { key: 'ventas', label: 'Registro de Ventas' },
+  { key: 'catalogo', label: 'Catálogo y Costos' },
+  { key: 'actualizarData', label: 'Actualizar Data' },
+  { key: 'usuarios', label: 'Gestionar Usuarios' },
+];
+
+const DEFAULT_OP_PERMS: UserPermissions = {
+  merma: true,
+  recepcion: true,
+  excel: true,
+  comparacion: true,
+  carne: true,
+  ventas: true,
+  catalogo: true,
+  actualizarData: false,
+  usuarios: false,
+};
+
+const ALL_ADMIN_PERMS: UserPermissions = {
+  merma: true,
+  recepcion: true,
+  excel: true,
+  comparacion: true,
+  carne: true,
+  ventas: true,
+  catalogo: true,
+  actualizarData: true,
+  usuarios: true,
+};
+
+export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
+  canManageSecurity,
+  security,
+  onToggleEnabled,
+  onCreateUser,
+  onUpdateUser,
+  onDeleteUser,
+  onNotify,
+}) => {
+  const [showCreate, setShowCreate] = useState(false);
+  const [username, setUsername] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [password, setPassword] = useState('');
+  const [role, setRole] = useState<'admin' | 'operator'>('operator');
+  const [perms, setPerms] = useState<UserPermissions>({ ...DEFAULT_OP_PERMS });
+
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editPass, setEditPass] = useState('');
+  const [editPerms, setEditPerms] = useState<UserPermissions>({ ...DEFAULT_OP_PERMS });
+  const [editRole, setEditRole] = useState<'admin' | 'operator'>('operator');
+  const [editDisplayName, setEditDisplayName] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const handleToggle = async () => {
+    if (!canManageSecurity) return;
+    if (!security.enabled) {
+      const ok = window.confirm(
+        '¿Activar el control de acceso con usuario y contraseña?\n\nDe momento se recomienda dejarlo desactivado hasta terminar de configurar tus usuarios y contraseñas (admin / admin123 por defecto).'
+      );
+      if (!ok) return;
+    }
+    setBusy(true);
+    try {
+      await onToggleEnabled(!security.enabled);
+      onNotify(
+        !security.enabled
+          ? 'Control de acceso activado.'
+          : 'Control de acceso desactivado (modo abierto).'
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Error cambiando estado.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await onCreateUser({
+        username: username.trim(),
+        displayName: displayName.trim() || username.trim(),
+        password,
+        role,
+        permissions: perms,
+      });
+      setUsername('');
+      setDisplayName('');
+      setPassword('');
+      setRole('operator');
+      setPerms({ ...DEFAULT_OP_PERMS });
+      setShowCreate(false);
+      onNotify('Usuario creado correctamente.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Error creando usuario.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openEdit = (u: AppUser) => {
+    setEditingId(u.id);
+    setEditDisplayName(u.displayName);
+    setEditRole(u.role);
+    setEditPerms({ ...u.permissions });
+    setEditPass('');
+  };
+
+  const saveEdit = async (u: AppUser) => {
+    setBusy(true);
+    try {
+      await onUpdateUser(u.id, {
+        displayName: editDisplayName.trim() || u.displayName,
+        role: editRole,
+        permissions: editPerms,
+        ...(editPass.length > 0 ? { password: editPass } : {}),
+      });
+      setEditingId(null);
+      setEditPass('');
+      onNotify(`Usuario "${u.username}" actualizado.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Error actualizando usuario.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4 pb-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-extrabold text-slate-900 dark:text-slate-100">
+            Usuarios y Permisos
+          </h2>
+          <p className="text-xs text-slate-500">
+            Base de cuentas con contraseñas cifradas y permisos por módulo
+          </p>
+        </div>
+
+        {canManageSecurity && (
+          <button
+            type="button"
+            onClick={() => setShowCreate((v) => !v)}
+            className="flex items-center gap-1.5 rounded-2xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800"
+          >
+            <Plus className="h-4 w-4" />
+            Nuevo usuario
+          </button>
+        )}
+      </div>
+
+      {/* Status Banner */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 ${
+          security.enabled
+            ? 'border-emerald-200 bg-emerald-50/80 dark:border-emerald-500/30 dark:bg-emerald-950/30'
+            : 'border-amber-200 bg-amber-50/80 dark:border-amber-500/30 dark:bg-amber-950/25'
+        }`}
+      >
+        <div className="flex items-start gap-3">
+          <div
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+              security.enabled
+                ? 'bg-emerald-600 text-white'
+                : 'bg-amber-500 text-white'
+            }`}
+          >
+            {security.enabled ? <Shield className="h-5 w-5" /> : <ShieldOff className="h-5 w-5" />}
+          </div>
+          <div>
+            <p className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
+              {security.enabled
+                ? 'Control de acceso ACTIVADO'
+                : 'Control de acceso DESACTIVADO (modo abierto)'}
+            </p>
+            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+              {security.enabled
+                ? 'El sistema tiene el esquema de usuarios y permisos marcado como activo.'
+                : 'Actualmente no se pide contraseña ni se bloquean módulos. Puedes ir creando tus usuarios y permisos para activarlo cuando estés listo.'}
+            </p>
+          </div>
+        </div>
+
+        {canManageSecurity && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={handleToggle}
+            className={`rounded-xl px-4 py-2 text-xs font-bold text-white transition disabled:opacity-50 ${
+              security.enabled
+                ? 'bg-amber-600 hover:bg-amber-700'
+                : 'bg-slate-800 hover:bg-slate-900'
+            }`}
+          >
+            {security.enabled ? 'Desactivar' : 'Activar control'}
+          </button>
+        )}
+      </div>
+
+      {!canManageSecurity && (
+        <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white/80 p-3 text-xs text-slate-600 dark:border-white/10 dark:bg-slate-900">
+          <Lock className="h-4 w-4 text-slate-400" />
+          La creación y edición de usuarios y permisos solo está permitida desde la{' '}
+          <strong>PC Principal (Servidor)</strong>.
+        </div>
+      )}
+
+      {/* Create User Form */}
+      {canManageSecurity && showCreate && (
+        <form onSubmit={handleCreate} className="glass-card space-y-4 rounded-2xl p-4">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+            Crear nuevo usuario
+          </h3>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+            <div>
+              <label className="mb-1 block text-[11px] font-bold text-slate-600">Usuario</label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                placeholder="ej. carlos"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold outline-none focus:border-emerald-600 dark:border-white/10 dark:bg-slate-800"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                Nombre completo
+              </label>
+              <input
+                type="text"
+                placeholder="ej. Carlos Pérez"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold outline-none focus:border-emerald-600 dark:border-white/10 dark:bg-slate-800"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                Contraseña (mín. 4)
+              </label>
+              <input
+                type="password"
+                required
+                minLength={4}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold outline-none focus:border-emerald-600 dark:border-white/10 dark:bg-slate-800"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-bold text-slate-600">Rol</label>
+              <select
+                value={role}
+                onChange={(e) => {
+                  const r = e.target.value as 'admin' | 'operator';
+                  setRole(r);
+                  setPerms(r === 'admin' ? { ...ALL_ADMIN_PERMS } : { ...DEFAULT_OP_PERMS });
+                }}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold outline-none dark:border-white/10 dark:bg-slate-800"
+              >
+                <option value="operator">Operador</option>
+                <option value="admin">Administrador</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <p className="mb-2 text-[11px] font-bold text-slate-600">Permisos del usuario</p>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {PERMISSION_LABELS.map((item) => (
+                <label
+                  key={item.key}
+                  className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(perms[item.key])}
+                    onChange={(e) =>
+                      setPerms((prev) => ({ ...prev, [item.key]: e.target.checked }))
+                    }
+                    className="h-4 w-4 accent-emerald-700"
+                  />
+                  {item.label}
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowCreate(false)}
+              className="rounded-xl px-4 py-2 text-xs font-bold text-slate-500 hover:bg-slate-100"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+            >
+              Guardar usuario
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Users List */}
+      <div className="space-y-2.5">
+        {security.users.map((u) => {
+          const isEditing = editingId === u.id;
+          const activePermCount = Object.values(u.permissions || {}).filter(Boolean).length;
+
+          return (
+            <div key={u.id} className="glass-card rounded-2xl p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-700">
+                    <UserCheck className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
+                        {u.displayName}
+                      </p>
+                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        @{u.username}
+                      </span>
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                          u.role === 'admin'
+                            ? 'bg-purple-100 text-purple-800'
+                            : 'bg-sky-100 text-sky-800'
+                        }`}
+                      >
+                        {u.role === 'admin' ? 'Administrador' : 'Operador'}
+                      </span>
+                      {!u.active && (
+                        <span className="rounded-md bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                          Inactivo
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      {activePermCount} de {PERMISSION_LABELS.length} permisos habilitados
+                    </p>
+                  </div>
+                </div>
+
+                {canManageSecurity && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => (isEditing ? setEditingId(null) : openEdit(u))}
+                      className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      {isEditing ? 'Cerrar' : 'Permisos / Clave'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateUser(u.id, { active: !u.active }).catch((err) =>
+                          onNotify(err instanceof Error ? err.message : 'Error', 'error')
+                        )
+                      }
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      {u.active ? 'Desactivar' : 'Activar'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (window.confirm(`¿Eliminar al usuario "${u.username}"?`)) {
+                          onDeleteUser(u.id).catch((err) =>
+                            onNotify(err instanceof Error ? err.message : 'Error', 'error')
+                          );
+                        }
+                      }}
+                      className="rounded-xl p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      aria-label={`Eliminar ${u.username}`}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {isEditing && canManageSecurity && (
+                <div className="mt-4 space-y-3 border-t border-slate-200/70 pt-3 dark:border-white/10">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-[10px] font-bold uppercase text-slate-500">
+                        Nombre
+                      </label>
+                      <input
+                        type="text"
+                        value={editDisplayName}
+                        onChange={(e) => setEditDisplayName(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold outline-none dark:border-white/10 dark:bg-slate-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[10px] font-bold uppercase text-slate-500">
+                        Rol
+                      </label>
+                      <select
+                        value={editRole}
+                        onChange={(e) => setEditRole(e.target.value as 'admin' | 'operator')}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold outline-none dark:border-white/10 dark:bg-slate-800"
+                      >
+                        <option value="operator">Operador</option>
+                        <option value="admin">Administrador</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[10px] font-bold uppercase text-slate-500">
+                        Nueva contraseña (opcional)
+                      </label>
+                      <input
+                        type="password"
+                        placeholder="Dejar vacío para no cambiar"
+                        value={editPass}
+                        onChange={(e) => setEditPass(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold outline-none dark:border-white/10 dark:bg-slate-800"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {PERMISSION_LABELS.map((item) => (
+                      <label
+                        key={item.key}
+                        className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editPerms[item.key])}
+                          onChange={(e) =>
+                            setEditPerms((prev) => ({ ...prev, [item.key]: e.target.checked }))
+                          }
+                          className="h-4 w-4 accent-emerald-700"
+                        />
+                        {item.label}
+                      </label>
+                    ))}
+                  </div>
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingId(null)}
+                      className="flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-500 hover:bg-slate-100"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => saveEdit(u)}
+                      className="flex items-center gap-1 rounded-xl bg-emerald-700 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      Guardar cambios
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};

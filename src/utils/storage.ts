@@ -1,10 +1,20 @@
 import { INITIAL_VENEZUELA_PRODUCTS } from '../data/venezuelaProducts';
-import type { CostRecord, Movement, PriceComparisonList, Product } from '../types';
+import { INITIAL_MEAT_CUTS } from '../data/meatCuts';
+import type {
+  CostRecord,
+  MeatCutTemplate,
+  MeatReconciliation,
+  Movement,
+  PriceComparisonList,
+  Product,
+} from '../types';
 
 const PRODUCTS_KEY = 'control_verduras_products_v2';
 const MOVEMENTS_KEY = 'control_verduras_movements_v1';
 const COSTS_KEY = 'control_verduras_costs_v1';
 const COMPARISONS_KEY = 'control_verduras_comparisons_v1';
+const MEAT_RECS_KEY = 'control_verduras_meat_recs_v1';
+const MEAT_CUTS_KEY = 'control_verduras_meat_cuts_v1';
 
 export function getTodayISO(): string {
   const now = new Date();
@@ -145,5 +155,44 @@ export function savePriceComparisons(lists: PriceComparisonList[]): void {
     localStorage.setItem(COMPARISONS_KEY, JSON.stringify(lists));
   } catch {
     // ignore quota errors
+  }
+}
+
+export function loadMeatReconciliations(): MeatReconciliation[] {
+  try {
+    const raw = localStorage.getItem(MEAT_RECS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveMeatReconciliations(list: MeatReconciliation[]): void {
+  try {
+    localStorage.setItem(MEAT_RECS_KEY, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadMeatCutsCatalog(): MeatCutTemplate[] {
+  try {
+    const raw = localStorage.getItem(MEAT_CUTS_KEY);
+    if (!raw) return INITIAL_MEAT_CUTS;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+  } catch {
+    // ignore
+  }
+  return INITIAL_MEAT_CUTS;
+}
+
+export function saveMeatCutsCatalog(cuts: MeatCutTemplate[]): void {
+  try {
+    localStorage.setItem(MEAT_CUTS_KEY, JSON.stringify(cuts));
+  } catch {
+    // ignore
   }
 }

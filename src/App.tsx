@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowDownCircle,
   ArrowUpCircle,
+  Beef,
   Clock,
   DownloadCloud,
   FileSpreadsheet,
@@ -13,7 +14,9 @@ import {
   Network,
   PanelLeftClose,
   PanelLeftOpen,
+  ReceiptText,
   Scale,
+  Shield,
   Sun,
   User,
 } from 'lucide-react';
@@ -23,15 +26,20 @@ import type {
   CostRecord,
   LanAppState,
   LanConfig,
+  MeatCutTemplate,
+  MeatReconciliation,
   Movement,
   MovementType,
   NetworkInfo,
   PriceComparisonList,
   Product,
+  SalesHistoryMeta,
+  SecuritySettings,
   Supplier,
   TabId,
   UnitType,
   UpdateStatus,
+  UserPermissions,
   VerduraA2SyncUpdate,
 } from './types';
 import { INITIAL_VENEZUELA_PRODUCTS } from './data/venezuelaProducts';
@@ -42,10 +50,14 @@ import {
   getProductCostHistory,
   getTodayISO,
   loadCostHistory,
+  loadMeatCutsCatalog,
+  loadMeatReconciliations,
   loadMovements,
   loadPriceComparisons,
   loadProducts,
   saveCostHistory,
+  saveMeatCutsCatalog,
+  saveMeatReconciliations,
   saveMovements,
   savePriceComparisons,
   saveProducts,
@@ -55,16 +67,24 @@ import {
   apiAddMovement,
   apiAddProduct,
   apiApplyA2Verduras,
+  apiCreateUser,
   apiDeleteComparison,
   apiDeleteCost,
+  apiDeleteMeatReconciliation,
   apiDeleteMovement,
   apiDeleteProduct,
+  apiDeleteUser,
   apiGetA2Meta,
+  apiGetSalesMeta,
   apiSaveComparison,
+  apiSaveMeatCuts,
+  apiSaveMeatReconciliation,
   apiSeedProducts,
+  apiToggleSecurity,
   apiUpdateComparison,
   apiUpdateMovement,
   apiUpdateProduct,
+  apiUpdateUser,
   buildLanBaseUrl,
   connectLanWebSocket,
   detectWebLanOrigin,
@@ -90,6 +110,9 @@ import { EntryModal } from './components/EntryModal';
 import { CostHistoryModal } from './components/CostHistoryModal';
 import { A2SyncModal } from './components/A2SyncModal';
 import { PriceComparisonView } from './components/PriceComparisonView';
+import { SalesRegistryView } from './components/SalesRegistryView';
+import { MeatReconciliationView } from './components/MeatReconciliationView';
+import { UsersPermissionsView } from './components/UsersPermissionsView';
 
 const LOCAL_USER_KEY = 'control_verduras_user_v1';
 
@@ -103,8 +126,21 @@ export function App() {
   const [priceComparisons, setPriceComparisons] = useState<PriceComparisonList[]>(() =>
     loadPriceComparisons()
   );
+  const [meatReconciliations, setMeatReconciliations] = useState<MeatReconciliation[]>(() =>
+    loadMeatReconciliations()
+  );
+  const [meatCutsCatalog, setMeatCutsCatalog] = useState<MeatCutTemplate[]>(() =>
+    loadMeatCutsCatalog()
+  );
+  const [security, setSecurity] = useState<SecuritySettings>({
+    enabled: false,
+    users: [],
+    updatedAt: '',
+  });
   const [a2Meta, setA2Meta] = useState<A2CatalogMeta | null>(null);
+  const [salesMeta, setSalesMeta] = useState<SalesHistoryMeta | null>(null);
   const [a2CatalogVersion, setA2CatalogVersion] = useState(0);
+  const [salesVersion, setSalesVersion] = useState(0);
   const [a2SyncModalOpen, setA2SyncModalOpen] = useState(false);
 
   const [mermaDate, setMermaDate] = useState<string>(() => getTodayISO());
@@ -222,6 +258,14 @@ export function App() {
   }, [priceComparisons]);
 
   useEffect(() => {
+    saveMeatReconciliations(meatReconciliations);
+  }, [meatReconciliations]);
+
+  useEffect(() => {
+    saveMeatCutsCatalog(meatCutsCatalog);
+  }, [meatCutsCatalog]);
+
+  useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 2800);
     return () => clearTimeout(t);
@@ -232,6 +276,15 @@ export function App() {
     if (Array.isArray(state.movements)) setMovements(state.movements);
     if (Array.isArray(state.costHistory)) setCostHistory(state.costHistory);
     if (Array.isArray(state.priceComparisons)) setPriceComparisons(state.priceComparisons);
+    if (Array.isArray(state.meatReconciliations)) {
+      setMeatReconciliations(state.meatReconciliations);
+    }
+    if (Array.isArray(state.meatCutsCatalog) && state.meatCutsCatalog.length > 0) {
+      setMeatCutsCatalog(state.meatCutsCatalog);
+    }
+    if (state.security && typeof state.security === 'object') {
+      setSecurity(state.security);
+    }
   }, []);
 
   const syncPendingQueue = useCallback(
@@ -356,6 +409,14 @@ export function App() {
         // ignore
       });
 
+    apiGetSalesMeta(lanBaseUrl)
+      .then((meta) => {
+        if (!cancelled && meta) setSalesMeta(meta);
+      })
+      .catch(() => {
+        // ignore
+      });
+
     const wsHandle = connectLanWebSocket(lanBaseUrl, {
       identity: identityRef.current,
       onState: (state) => {
@@ -377,6 +438,12 @@ export function App() {
         if (!cancelled) {
           setA2Meta(meta);
           setA2CatalogVersion((v) => v + 1);
+        }
+      },
+      onSalesUpdated: (meta) => {
+        if (!cancelled) {
+          setSalesMeta(meta);
+          setSalesVersion((v) => v + 1);
         }
       },
     });
@@ -801,9 +868,18 @@ export function App() {
   };
 
   const handleA2Imported = useCallback(
-    (result: { meta: A2CatalogMeta; lastA2Folder: string; comparisonsUpdated: boolean }) => {
+    (result: {
+      meta: A2CatalogMeta;
+      salesMeta?: SalesHistoryMeta | null;
+      lastA2Folder: string;
+      comparisonsUpdated: boolean;
+    }) => {
       setA2Meta(result.meta);
       setA2CatalogVersion((v) => v + 1);
+      if (result.salesMeta) {
+        setSalesMeta(result.salesMeta);
+        setSalesVersion((v) => v + 1);
+      }
       setLanConfig((prev) =>
         prev ? { ...prev, lastA2Folder: result.lastA2Folder } : prev
       );
@@ -904,6 +980,76 @@ export function App() {
     }
   };
 
+  // Handlers de Cuadre de Carne
+  const handleSaveMeatReconciliation = async (rec: MeatReconciliation) => {
+    setMeatReconciliations((prev) => {
+      const exists = prev.some((x) => x.id === rec.id);
+      return exists ? prev.map((x) => (x.id === rec.id ? rec : x)) : [rec, ...prev];
+    });
+    if (lanBaseUrl) {
+      const nextState = await apiSaveMeatReconciliation(lanBaseUrl, rec);
+      applyLanState(nextState);
+    }
+  };
+
+  const handleDeleteMeatReconciliation = async (id: string) => {
+    setMeatReconciliations((prev) => prev.filter((x) => x.id !== id));
+    if (lanBaseUrl) {
+      const nextState = await apiDeleteMeatReconciliation(lanBaseUrl, id);
+      applyLanState(nextState);
+    }
+  };
+
+  const handleSaveMeatCutsCatalog = async (cuts: MeatCutTemplate[]) => {
+    setMeatCutsCatalog(cuts);
+    if (lanBaseUrl) {
+      const nextState = await apiSaveMeatCuts(lanBaseUrl, cuts);
+      applyLanState(nextState);
+    }
+  };
+
+  // Handlers de Usuarios y Permisos
+  const handleToggleSecurity = async (enabled: boolean) => {
+    if (!lanBaseUrl) return;
+    const nextState = await apiToggleSecurity(lanBaseUrl, enabled);
+    applyLanState(nextState);
+  };
+
+  const handleCreateUser = async (payload: {
+    username: string;
+    displayName: string;
+    password: string;
+    role: 'admin' | 'operator';
+    permissions: UserPermissions;
+  }) => {
+    if (!lanBaseUrl) throw new Error('Disponible solo en la PC Principal (Servidor).');
+    const nextState = await apiCreateUser(lanBaseUrl, payload);
+    applyLanState(nextState);
+  };
+
+  const handleUpdateUser = async (
+    id: string,
+    patch: {
+      displayName?: string;
+      password?: string;
+      role?: 'admin' | 'operator';
+      active?: boolean;
+      permissions?: UserPermissions;
+    }
+  ) => {
+    if (!lanBaseUrl) throw new Error('Disponible solo en la PC Principal (Servidor).');
+    const nextState = await apiUpdateUser(lanBaseUrl, id, patch);
+    applyLanState(nextState);
+  };
+
+  const handleDeleteUser = async (id: string) => {
+    if (!lanBaseUrl) throw new Error('Disponible solo en la PC Principal (Servidor).');
+    const nextState = await apiDeleteUser(lanBaseUrl, id);
+    applyLanState(nextState);
+  };
+
+  const isHostServer = isElectron && (lanConfig?.role ?? 'host') === 'host';
+
   const desktopNavItems: {
     id: TabId;
     label: string;
@@ -947,6 +1093,20 @@ export function App() {
           'bg-sky-500/12 text-sky-700 border-sky-500/30 dark:text-sky-300',
       },
       {
+        id: 'carne',
+        label: 'Cuadre de Carne',
+        icon: <Beef className="h-5 w-5 shrink-0" />,
+        activeClass:
+          'bg-rose-500/12 text-rose-700 border-rose-500/30 dark:text-rose-300',
+      },
+      {
+        id: 'ventas',
+        label: 'Registro Ventas',
+        icon: <ReceiptText className="h-5 w-5 shrink-0" />,
+        activeClass:
+          'bg-indigo-500/12 text-indigo-700 border-indigo-500/30 dark:text-indigo-300',
+      },
+      {
         id: 'historial',
         label: 'Historial y PDF',
         icon: <Clock className="h-5 w-5 shrink-0" />,
@@ -961,6 +1121,13 @@ export function App() {
           'bg-emerald-500/12 text-emerald-700 border-emerald-500/30 dark:text-emerald-300',
       },
       {
+        id: 'usuarios',
+        label: security.enabled ? 'Usuarios y Permisos' : 'Usuarios (Off)',
+        icon: <Shield className="h-5 w-5 shrink-0" />,
+        activeClass:
+          'bg-amber-500/12 text-amber-800 border-amber-500/30 dark:text-amber-300',
+      },
+      {
         id: 'red',
         label: 'Red LAN',
         icon: <Network className="h-5 w-5 shrink-0" />,
@@ -968,7 +1135,7 @@ export function App() {
           'bg-slate-500/12 text-slate-900 border-slate-400/30 dark:text-slate-100',
       },
     ],
-    []
+    [security.enabled]
   );
 
   const mobileNavItems: { id: TabId; label: string; icon: React.ReactNode; activeClass: string }[] = [
@@ -1316,6 +1483,7 @@ export function App() {
                 {activeTab === 'comparacion' && (
                   <PriceComparisonView
                     lanBaseUrl={lanBaseUrl}
+                    canUpdateData={isHostServer}
                     a2Meta={a2Meta}
                     a2CatalogVersion={a2CatalogVersion}
                     products={products}
@@ -1329,6 +1497,31 @@ export function App() {
                   />
                 )}
 
+                {activeTab === 'carne' && (
+                  <MeatReconciliationView
+                    lanBaseUrl={lanBaseUrl}
+                    salesMeta={salesMeta}
+                    reconciliations={meatReconciliations}
+                    cutsCatalog={meatCutsCatalog}
+                    onSaveReconciliation={handleSaveMeatReconciliation}
+                    onDeleteReconciliation={handleDeleteMeatReconciliation}
+                    onSaveCutsCatalog={handleSaveMeatCutsCatalog}
+                    onNotify={showToast}
+                  />
+                )}
+
+                {activeTab === 'ventas' && (
+                  <SalesRegistryView
+                    lanBaseUrl={lanBaseUrl}
+                    canUpdateData={isHostServer}
+                    a2Meta={a2Meta}
+                    salesMeta={salesMeta}
+                    salesVersion={salesVersion}
+                    onOpenDataSync={() => setA2SyncModalOpen(true)}
+                    onNotify={showToast}
+                  />
+                )}
+
                 {activeTab === 'catalogo' && (
                   <CatalogView
                     products={products}
@@ -1338,6 +1531,19 @@ export function App() {
                     onDeleteProduct={handleDeleteProduct}
                     onOpenCostHistory={setCostModalProduct}
                     onOpenA2Sync={() => setA2SyncModalOpen(true)}
+                    canUpdateData={isHostServer}
+                    onNotify={showToast}
+                  />
+                )}
+
+                {activeTab === 'usuarios' && (
+                  <UsersPermissionsView
+                    canManageSecurity={isHostServer}
+                    security={security}
+                    onToggleEnabled={handleToggleSecurity}
+                    onCreateUser={handleCreateUser}
+                    onUpdateUser={handleUpdateUser}
+                    onDeleteUser={handleDeleteUser}
                     onNotify={showToast}
                   />
                 )}
@@ -1443,13 +1649,14 @@ export function App() {
           onDeleteCost={handleDeleteCostRecord}
         />
 
-        {/* a2 Software Sync Modal */}
+        {/* Data Sync Modal */}
         <A2SyncModal
           isOpen={a2SyncModalOpen}
-          isElectron={isElectron}
+          canUpdateData={isHostServer}
           lanBaseUrl={lanBaseUrl}
           lastA2Folder={lanConfig?.lastA2Folder}
           a2Meta={a2Meta}
+          salesMeta={salesMeta}
           products={products}
           costHistory={costHistory}
           userName={userName}

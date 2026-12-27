@@ -38,6 +38,7 @@ interface PriceComparisonViewProps {
   products: Product[];
   costHistory: CostRecord[];
   comparisons: PriceComparisonList[];
+  canUpdateData: boolean;
   onOpenA2Sync: () => void;
   onSaveComparison: (list: PriceComparisonList) => void;
   onUpdateComparison: (
@@ -83,6 +84,7 @@ export const PriceComparisonView: React.FC<PriceComparisonViewProps> = ({
   products,
   costHistory,
   comparisons,
+  canUpdateData,
   onOpenA2Sync,
   onSaveComparison,
   onUpdateComparison,
@@ -190,7 +192,7 @@ export const PriceComparisonView: React.FC<PriceComparisonViewProps> = ({
       })
       .catch((err) => {
         if (err?.name === 'AbortError') return;
-        setSearchError('No se pudo consultar el catálogo a2.');
+        setSearchError('No se pudo consultar el catálogo.');
       })
       .finally(() => {
         if (!controller.signal.aborted) setSearching(false);
@@ -492,17 +494,19 @@ export const PriceComparisonView: React.FC<PriceComparisonViewProps> = ({
           {a2Meta && (
             <span className="flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-bold text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-300">
               <Database className="h-3.5 w-3.5" />
-              {a2Meta.totalCount.toLocaleString('es-VE')} en a2 · 50/pág
+              {a2Meta.totalCount.toLocaleString('es-VE')} productos · 50/pág
             </span>
           )}
-          <button
-            type="button"
-            onClick={onOpenA2Sync}
-            className="flex items-center gap-1.5 rounded-2xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800"
-          >
-            <FolderSync className="h-4 w-4" />
-            Actualizar data de a2
-          </button>
+          {canUpdateData && (
+            <button
+              type="button"
+              onClick={onOpenA2Sync}
+              className="flex items-center gap-1.5 rounded-2xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800"
+            >
+              <FolderSync className="h-4 w-4" />
+              Actualizar data
+            </button>
+          )}
         </div>
       </div>
 
@@ -812,7 +816,7 @@ export const PriceComparisonView: React.FC<PriceComparisonViewProps> = ({
           {searching && (
             <div className="flex items-center justify-center gap-2 py-6 text-xs text-slate-500">
               <Loader2 className="h-4 w-4 animate-spin text-emerald-700" />
-              Buscando en catálogo a2...
+              Buscando en catálogo...
             </div>
           )}
 
@@ -900,7 +904,7 @@ export const PriceComparisonView: React.FC<PriceComparisonViewProps> = ({
           {!a2Meta && (
             <div className="space-y-2">
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
-                Catálogo a2 aún no cargado. Pulsa <strong>&quot;Actualizar data de a2&quot;</strong> para habilitar los 13,000+ productos, o selecciona una verdura local abajo:
+                Catálogo general aún no cargado. {canUpdateData ? <>Pulsa <strong>&quot;Actualizar data&quot;</strong> para cargar los productos</> : <>Solicita al Servidor que actualice la data</>}, o selecciona una verdura local abajo:
               </div>
               <div className="max-h-52 overflow-y-auto rounded-2xl border border-slate-200 dark:border-white/10">
                 <div className="divide-y divide-slate-100 bg-white dark:divide-white/5 dark:bg-slate-900">

@@ -15,6 +15,7 @@ interface CatalogViewProps {
   onDeleteProduct: (id: string) => void;
   onOpenCostHistory: (product: Product) => void;
   onOpenA2Sync?: () => void;
+  canUpdateData?: boolean;
   onNotify: (message: string, variant?: 'success' | 'error') => void;
 }
 
@@ -26,6 +27,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   onDeleteProduct,
   onOpenCostHistory,
   onOpenA2Sync,
+  canUpdateData = false,
   onNotify,
 }) => {
   const [search, setSearch] = useState('');
@@ -112,14 +114,14 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           <p className="text-xs text-slate-500">{products.length} productos disponibles</p>
         </div>
         <div className="flex items-center gap-2">
-          {onOpenA2Sync && (
+          {onOpenA2Sync && canUpdateData && (
             <button
               type="button"
               onClick={onOpenA2Sync}
               className="flex items-center gap-1.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 shadow-xs transition hover:bg-emerald-100"
             >
               <FolderSync className="h-4 w-4" />
-              Actualizar desde a2
+              Actualizar data
             </button>
           )}
           <button
@@ -255,10 +257,10 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                     <p className="truncate text-sm font-bold text-slate-800">{p.name}</p>
                     {p.a2Code && (
                       <span
-                        title={`Vinculado con a2 (${p.a2Code})`}
+                        title={`Vinculado al catálogo general (${p.a2Code})`}
                         className="shrink-0 rounded bg-sky-100 px-1 py-0.5 text-[9px] font-extrabold text-sky-800"
                       >
-                        a2
+                        Sync
                       </span>
                     )}
                   </div>

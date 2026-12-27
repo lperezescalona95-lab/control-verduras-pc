@@ -6,11 +6,20 @@ import type {
   CostRecord,
   LanAppState,
   LanConfig,
+  MeatCutTemplate,
+  MeatReconciliation,
   Movement,
   PriceComparisonList,
   Product,
   ProductCategory,
+  SalesByCodeEntry,
+  SalesHistoryMeta,
+  SalesSummaryResponse,
+  SalesSummaryTotals,
+  SalesSummaryItem,
+  SecuritySettings,
   UnitType,
+  UserPermissions,
   VerduraA2SyncUpdate,
 } from '../types';
 
@@ -305,6 +314,173 @@ export async function apiDeleteComparison(baseUrl: string, id: string): Promise<
   });
 }
 
+// Registro de Ventas (sin duplicados, paginado max 50)
+export async function apiGetSalesMeta(baseUrl: string): Promise<SalesHistoryMeta | null> {
+  return requestJson<SalesHistoryMeta | null>(`${baseUrl}/api/sales/meta`);
+}
+
+export async function apiGetSalesSummary(
+  baseUrl: string,
+  params: {
+    startDate?: string;
+    endDate?: string;
+    channel?: 'all' | 'caja' | 'nota';
+    category?: string;
+    q?: string;
+    page?: number;
+    limit?: number;
+  },
+  signal?: AbortSignal
+): Promise<SalesSummaryResponse> {
+  const qs = new URLSearchParams();
+  if (params.startDate) qs.set('startDate', params.startDate);
+  if (params.endDate) qs.set('endDate', params.endDate);
+  if (params.channel && params.channel !== 'all') qs.set('channel', params.channel);
+  if (params.category && params.category !== 'all') qs.set('category', params.category);
+  if (params.q) qs.set('q', params.q);
+  qs.set('page', String(params.page || 1));
+  qs.set('limit', String(Math.min(50, Math.max(1, params.limit || 50))));
+  return requestJson<SalesSummaryResponse>(`${baseUrl}/api/sales/summary?${qs.toString()}`, {
+    signal,
+  });
+}
+
+export async function apiGetSalesExport(
+  baseUrl: string,
+  params: {
+    startDate?: string;
+    endDate?: string;
+    channel?: 'all' | 'caja' | 'nota';
+    category?: string;
+    q?: string;
+  }
+): Promise<{ items: SalesSummaryItem[]; totals: SalesSummaryTotals }> {
+  const qs = new URLSearchParams();
+  if (params.startDate) qs.set('startDate', params.startDate);
+  if (params.endDate) qs.set('endDate', params.endDate);
+  if (params.channel && params.channel !== 'all') qs.set('channel', params.channel);
+  if (params.category && params.category !== 'all') qs.set('category', params.category);
+  if (params.q) qs.set('q', params.q);
+  return requestJson<{ items: SalesSummaryItem[]; totals: SalesSummaryTotals }>(
+    `${baseUrl}/api/sales/export?${qs.toString()}`
+  );
+}
+
+export async function apiGetSalesByCodes(
+  baseUrl: string,
+  params: {
+    startDate?: string;
+    endDate?: string;
+    codes: string[];
+    includeNotas?: boolean;
+  }
+): Promise<Record<string, SalesByCodeEntry>> {
+  const qs = new URLSearchParams();
+  if (params.startDate) qs.set('startDate', params.startDate);
+  if (params.endDate) qs.set('endDate', params.endDate);
+  qs.set('codes', params.codes.join(','));
+  qs.set('includeNotas', String(params.includeNotas !== false));
+  return requestJson<Record<string, SalesByCodeEntry>>(
+    `${baseUrl}/api/sales/by-codes?${qs.toString()}`
+  );
+}
+
+// Cuadre de Carne
+export async function apiSaveMeatReconciliation(
+  baseUrl: string,
+  rec: MeatReconciliation
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/meat-reconciliations`, {
+    method: 'POST',
+    body: JSON.stringify(rec),
+  });
+}
+
+export async function apiUpdateMeatReconciliation(
+  baseUrl: string,
+  id: string,
+  patch: Partial<MeatReconciliation>
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/meat-reconciliations/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function apiDeleteMeatReconciliation(
+  baseUrl: string,
+  id: string
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/meat-reconciliations/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function apiSaveMeatCuts(
+  baseUrl: string,
+  cuts: MeatCutTemplate[]
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/meat-cuts`, {
+    method: 'PUT',
+    body: JSON.stringify({ cuts }),
+  });
+}
+
+// Usuarios, Contraseñas y Permisos
+export async function apiGetSecurity(baseUrl: string): Promise<SecuritySettings> {
+  return requestJson<SecuritySettings>(`${baseUrl}/api/security`);
+}
+
+export async function apiToggleSecurity(
+  baseUrl: string,
+  enabled: boolean
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/security/toggle`, {
+    method: 'PUT',
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export async function apiCreateUser(
+  baseUrl: string,
+  payload: {
+    username: string;
+    displayName: string;
+    password: string;
+    role: 'admin' | 'operator';
+    permissions: UserPermissions;
+    active?: boolean;
+  }
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/security/users`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function apiUpdateUser(
+  baseUrl: string,
+  id: string,
+  patch: {
+    displayName?: string;
+    password?: string;
+    role?: 'admin' | 'operator';
+    active?: boolean;
+    permissions?: UserPermissions;
+  }
+): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/security/users/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function apiDeleteUser(baseUrl: string, id: string): Promise<LanAppState> {
+  return requestJson<LanAppState>(`${baseUrl}/api/security/users/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
 export interface LanClientIdentity {
   name: string;
   role: 'host' | 'client' | 'web';
@@ -324,6 +500,7 @@ export function connectLanWebSocket(
     onClientsCount?: (count: number) => void;
     onClientsChange?: (users: ConnectedLanUser[]) => void;
     onA2CatalogUpdated?: (meta: A2CatalogMeta | null) => void;
+    onSalesUpdated?: (meta: SalesHistoryMeta | null) => void;
     identity?: LanClientIdentity;
   }
 ): LanWebSocketHandle {
@@ -380,6 +557,8 @@ export function connectLanWebSocket(
           }
         } else if (msg?.type === 'a2-catalog-updated') {
           callbacks.onA2CatalogUpdated?.(msg.meta || null);
+        } else if (msg?.type === 'sales-updated') {
+          callbacks.onSalesUpdated?.(msg.meta || null);
         }
       } catch {
         // ignore malformed message

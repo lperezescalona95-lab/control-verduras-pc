@@ -62,9 +62,134 @@ export interface A2SearchResponse {
 export interface A2ImportResult {
   ok: boolean;
   meta: A2CatalogMeta;
+  salesMeta?: SalesHistoryMeta | null;
   verdurasItems: A2Product[];
   comparisonsUpdated: boolean;
   lastA2Folder: string;
+}
+
+export interface SalesHistoryMeta {
+  totalDays: number;
+  minDate: string;
+  maxDate: string;
+  importedAt: string;
+  lastCajaRows: number;
+  lastNotaRows: number;
+}
+
+export interface SalesSummaryItem {
+  code: string;
+  name: string;
+  categoryCode: string;
+  categoryName: string;
+  isVerdura: boolean;
+  salePrice: number;
+  cajaQty: number;
+  notaQty: number;
+  totalQty: number;
+  estimatedUsd: number;
+}
+
+export interface SalesSummaryTotals {
+  productsCount: number;
+  cajaQty: number;
+  notaQty: number;
+  totalQty: number;
+  estimatedUsd: number;
+}
+
+export interface SalesSummaryResponse {
+  items: SalesSummaryItem[];
+  total: number;
+  page: number;
+  totalPages: number;
+  limit: number;
+  totals: SalesSummaryTotals;
+}
+
+export interface SalesByCodeEntry {
+  code: string;
+  name: string;
+  salePrice: number;
+  caja: number;
+  nota: number;
+  total: number;
+}
+
+export interface UserPermissions {
+  merma: boolean;
+  recepcion: boolean;
+  excel: boolean;
+  comparacion: boolean;
+  carne: boolean;
+  ventas: boolean;
+  catalogo: boolean;
+  actualizarData: boolean;
+  usuarios: boolean;
+}
+
+export interface AppUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: 'admin' | 'operator';
+  active: boolean;
+  permissions: UserPermissions;
+  createdAt: string;
+}
+
+export interface SecuritySettings {
+  enabled: boolean;
+  users: AppUser[];
+  updatedAt: string;
+}
+
+export interface MeatCutTemplate {
+  id: string;
+  name: string;
+  dataCode?: string;
+  defaultPrice: number;
+  defaultCountKg: boolean;
+  unitLabel: 'Kg' | 'Und' | 'Par';
+}
+
+export interface MeatReceptionEntry {
+  id: string;
+  label: string;
+  date: string;
+  type: 'canal' | 'traste';
+  quantity: number;
+  unitCost: number;
+}
+
+export interface MeatCutLine {
+  id: string;
+  name: string;
+  dataCode?: string;
+  countKg: boolean;
+  unitLabel: 'Kg' | 'Und' | 'Par';
+  soldQty: number;
+  price: number;
+  finalCavaQty: number;
+}
+
+export interface MeatReconciliation {
+  id: string;
+  title: string;
+  startDate: string;
+  endDate: string;
+  companyName: string;
+  companyRif: string;
+  companyAddress: string;
+  initialKg: number;
+  initialUsd: number;
+  mermaKg: number;
+  receptions: MeatReceptionEntry[];
+  cuts: MeatCutLine[];
+  includeNotas: boolean;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface VerduraA2SyncUpdate {
@@ -141,8 +266,11 @@ export type TabId =
   | 'recepcion'
   | 'excel'
   | 'comparacion'
+  | 'carne'
+  | 'ventas'
   | 'catalogo'
   | 'historial'
+  | 'usuarios'
   | 'red';
 
 export type LanRole = 'host' | 'client';
@@ -176,6 +304,9 @@ export interface LanAppState {
   movements: Movement[];
   costHistory: CostRecord[];
   priceComparisons?: PriceComparisonList[];
+  meatReconciliations?: MeatReconciliation[];
+  meatCutsCatalog?: MeatCutTemplate[];
+  security?: SecuritySettings;
   updatedAt?: string;
 }
 

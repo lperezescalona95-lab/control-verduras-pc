@@ -124,7 +124,7 @@ function resolveA2DataDir(selectedFolder) {
   }
 
   throw new Error(
-    'No se encontró Sinventario (.dat o .dbk) en la carpeta seleccionada ni en sus subcarpetas Data / Empre001\\Data.'
+    'No se encontró el archivo de inventario (Sinventario .dat o .dbk) en la carpeta seleccionada ni en sus subcarpetas Data / Empre001\\Data.'
   );
 }
 
@@ -201,6 +201,139 @@ function parseDbisamTable(filePath) {
   };
 }
 
+function readSalesFromFolder(resolvedDir) {
+  const salesPath = findTableFile(resolvedDir, 'SDetalleVenta');
+  if (!salesPath) return null;
+
+  // Lectura directa y rapida de SDetalleVenta (100% solo lectura)
+  const buf = fs.readFileSync(salesPath);
+  const fields = Object.create(null);
+  let fieldCount = 0;
+  let lastEnd = 0;
+
+  for (let i = 0; i < 200; i += 1) {
+    const off = 512 + i * 768;
+    if (off + 180 >= buf.length) break;
+    const nmLen = buf[off + 2];
+    if (nmLen === 0 || nmLen > 64) break;
+    const nm = buf.subarray(off + 3, off + 3 + nmLen).toString('ascii');
+    const fsize = buf.readUInt16LE(off + 166);
+    const fbuf = buf.readUInt16LE(off + 169);
+    const foff = buf.readUInt16LE(off + 172);
+    fields[nm] = { size: fsize, bufSize: fbuf, offset: foff };
+    fieldCount += 1;
+    if (foff + fbuf > lastEnd) lastEnd = foff + fbuf;
+  }
+
+  const fTipo = fields.FDI_TIPOOPERACION;
+  const fStatus = fields.FDI_STATUS;
+  const fDate = fields.FDI_FECHAOPERACION;
+  const fCode = fields.FDI_CODIGO;
+  const fQty = fields.FDI_CANTIDAD;
+
+  if (!fTipo || !fStatus || !fDate || !fCode || !fQty || lastEnd === 0) {
+    return null;
+  }
+
+  const dataStart = 512 + fieldCount * 768;
+  const stride = Math.ceil(lastEnd / 8) * 8;
+  const slots = stride > 0 ? Math.floor((buf.length - dataStart) / stride) : 0;
+
+  const byDay = Object.create(null);
+  let cajaRows = 0;
+  let notaRows = 0;
+
+  for (let s = 0; s < slots; s += 1) {
+    const base = dataStart + s * stride;
+    if (buf[base] !== 0) continue; // eliminado
+
+    const tp = base + fTipo.offset;
+    const sp = base + fStatus.offset;
+    const dp = base + fDate.offset;
+    const qp = base + fQty.offset;
+    const cp = base + fCode.offset;
+
+    if (
+      buf[tp] === 0 ||
+      buf[sp] === 0 ||
+      buf[dp] === 0 ||
+      buf[qp] === 0 ||
+      buf[cp] === 0
+    ) {
+      continue;
+    }
+
+    const tipo = buf.readInt32LE(tp + 1);
+    const st = buf.readInt32LE(sp + 1);
+    const isCaja = tipo === 11 && st === 1;
+    const isNota = tipo === 13 && st === 4;
+    if (!isCaja && !isNota) continue;
+
+    const dtVal = buf.readInt32LE(dp + 1);
+    if (dtVal < 700000 || dtVal > 800000) continue;
+    const isoDate = new Date((dtVal - 719163) * 86400000).toISOString().slice(0, 10);
+
+    const qty = buf.readDoubleLE(qp + 1);
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+
+    const maxCodeLen = Math.min(fCode.size, buf.length - (cp + 1));
+    let len = 0;
+    while (len < maxCodeLen && buf[cp + 1 + len] !== 0) {
+      len += 1;
+    }
+    const code = decodeCp1252(buf, cp + 1, cp + 1 + len).trim();
+    if (!code) continue;
+
+    let dayMap = byDay[isoDate];
+    if (!dayMap) {
+      dayMap = Object.create(null);
+      byDay[isoDate] = dayMap;
+    }
+    let pair = dayMap[code];
+    if (!pair) {
+      pair = [0, 0];
+      dayMap[code] = pair;
+    }
+    if (isCaja) {
+      pair[0] += qty;
+      cajaRows += 1;
+    } else {
+      pair[1] += qty;
+      notaRows += 1;
+    }
+  }
+
+  // Redondear a 3 decimales y convertir a objetos planos serializables
+  const dates = Object.keys(byDay).sort();
+  const cleanByDay = {};
+  for (let i = 0; i < dates.length; i += 1) {
+    const d = dates[i];
+    const src = byDay[d];
+    const dst = {};
+    const codes = Object.keys(src);
+    for (let j = 0; j < codes.length; j += 1) {
+      const c = codes[j];
+      dst[c] = [
+        Math.round(src[c][0] * 1000) / 1000,
+        Math.round(src[c][1] * 1000) / 1000,
+      ];
+    }
+    cleanByDay[d] = dst;
+  }
+
+  return {
+    byDay: cleanByDay,
+    stats: {
+      daysCount: dates.length,
+      minDate: dates[0] || '',
+      maxDate: dates[dates.length - 1] || '',
+      cajaRows,
+      notaRows,
+      importedAt: new Date().toISOString(),
+    },
+  };
+}
+
 function readA2Folder(selectedFolder) {
   const resolvedDir = resolveA2DataDir(selectedFolder);
   const sinvPath = findTableFile(resolvedDir, 'Sinventario');
@@ -208,11 +341,11 @@ function readA2Folder(selectedFolder) {
   const catPath = findTableFile(resolvedDir, 'Scategoria');
 
   if (!sinvPath) {
-    throw new Error('No se encontró Sinventario (.dat o .dbk) en la carpeta seleccionada.');
+    throw new Error('No se encontró el archivo de inventario en la carpeta seleccionada.');
   }
   if (!cpPath) {
     throw new Error(
-      'No se encontró a2InvCostosPrecios (.dat o .dbk) en la carpeta seleccionada. Copia también ese archivo desde a2.'
+      'No se encontró el archivo de costos y precios en la carpeta seleccionada. Copia también ese archivo.'
     );
   }
 
@@ -352,15 +485,19 @@ function readA2Folder(selectedFolder) {
     categories,
   };
 
+  const sales = readSalesFromFolder(resolvedDir);
+
   return {
     items,
     verdurasItems,
     meta,
+    sales,
   };
 }
 
 module.exports = {
   readA2Folder,
+  readSalesFromFolder,
   resolveA2DataDir,
   normalizeSearchText,
 };

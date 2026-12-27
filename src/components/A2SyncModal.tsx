@@ -15,23 +15,26 @@ import type {
   A2Product,
   CostRecord,
   Product,
+  SalesHistoryMeta,
   VerduraA2SyncUpdate,
 } from '../types';
-import { formatCost, getLatestCost, getTodayISO, normalizeText } from '../utils/storage';
+import { formatCost, formatDateDisplay, getLatestCost, getTodayISO, normalizeText } from '../utils/storage';
 import { apiGetA2Verduras } from '../utils/lanClient';
 
 interface A2SyncModalProps {
   isOpen: boolean;
-  isElectron: boolean;
+  canUpdateData: boolean;
   lanBaseUrl: string | null;
   lastA2Folder?: string;
   a2Meta: A2CatalogMeta | null;
+  salesMeta: SalesHistoryMeta | null;
   products: Product[];
   costHistory: CostRecord[];
   userName: string;
   onClose: () => void;
   onA2Imported: (result: {
     meta: A2CatalogMeta;
+    salesMeta?: SalesHistoryMeta | null;
     lastA2Folder: string;
     comparisonsUpdated: boolean;
   }) => void;
@@ -126,10 +129,11 @@ function findBestA2Match(product: Product, a2Verduras: A2Product[]): A2Product |
 
 export const A2SyncModal: React.FC<A2SyncModalProps> = ({
   isOpen,
-  isElectron,
+  canUpdateData,
   lanBaseUrl,
   lastA2Folder,
   a2Meta,
+  salesMeta,
   products,
   costHistory,
   userName,
@@ -142,6 +146,7 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
   const [applying, setApplying] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [importedMeta, setImportedMeta] = useState<A2CatalogMeta | null>(null);
+  const [importedSalesMeta, setImportedSalesMeta] = useState<SalesHistoryMeta | null>(null);
   const [a2Verduras, setA2Verduras] = useState<A2Product[]>([]);
   const [selectedFolderLabel, setSelectedFolderLabel] = useState('');
 
@@ -151,6 +156,7 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
   const [onlyMatched, setOnlyMatched] = useState(true);
 
   const activeMeta = importedMeta || a2Meta;
+  const activeSalesMeta = importedSalesMeta || salesMeta;
 
   // Map rapido de productos de a2 (verduras) por codigo
   const a2VerdurasByCode = useMemo(() => {
@@ -209,10 +215,8 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
   if (!isOpen) return null;
 
   const handleSelectAndRead = async () => {
-    if (!window.electronAPI?.selectA2Folder || !window.electronAPI?.importA2Folder) {
-      setErrorMsg(
-        'La lectura directa de archivos a2 está disponible en la aplicación de escritorio Windows.'
-      );
+    if (!canUpdateData || !window.electronAPI?.selectA2Folder || !window.electronAPI?.importA2Folder) {
+      setErrorMsg('Solo la PC Principal (Servidor) puede actualizar la data.');
       return;
     }
 
@@ -230,20 +234,22 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
       });
 
       setImportedMeta(res.meta);
+      if (res.salesMeta) setImportedSalesMeta(res.salesMeta);
       setA2Verduras(res.verdurasItems || []);
       initMatches(res.verdurasItems || []);
       onA2Imported({
         meta: res.meta,
+        salesMeta: res.salesMeta || null,
         lastA2Folder: res.lastA2Folder,
         comparisonsUpdated: res.comparisonsUpdated,
       });
       onNotify(
-        `Catálogo a2 actualizado: ${res.meta.totalCount.toLocaleString('es-VE')} productos indexados${
-          res.comparisonsUpdated ? ' y listas de comparación refrescadas' : ''
-        }.`
+        `Data actualizada: ${res.meta.totalCount.toLocaleString('es-VE')} productos indexados${
+          res.salesMeta ? ` · ${res.salesMeta.totalDays} días de ventas` : ''
+        }${res.comparisonsUpdated ? ' · comparaciones refrescadas' : ''}.`
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Error leyendo la carpeta de a2.';
+      const msg = err instanceof Error ? err.message : 'Error leyendo la carpeta de datos.';
       setErrorMsg(msg);
       onNotify(msg, 'error');
     } finally {
@@ -263,7 +269,7 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
         utilityPercent: a2.utilityPercent,
         salePrice: a2.salePrice,
         date: getTodayISO(),
-        createdBy: userName.trim() ? `${userName.trim()} (a2)` : 'Sync a2',
+        createdBy: userName.trim() ? `${userName.trim()} (Sync)` : 'Sync data',
       };
     });
 
@@ -312,11 +318,11 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
         <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 px-5 py-4 dark:border-white/10">
           <div>
             <h2 className="text-lg font-extrabold text-slate-900 dark:text-slate-100">
-              Sincronizar data desde a2 Software
+              Actualizar data del sistema
             </h2>
             <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-              Lectura 100% segura en modo solo lectura. Nunca modifica ni bloquea tu carpeta de a2.
+              Lectura 100% segura en modo solo lectura. Solo la PC Principal (Servidor) puede actualizar.
             </p>
           </div>
           <button
@@ -335,12 +341,12 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
           <div className="flex flex-col gap-3 rounded-2xl border border-emerald-200/80 bg-emerald-50/70 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-emerald-500/20 dark:bg-emerald-950/30">
             <div className="min-w-0 space-y-1">
               <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
-                Elige la carpeta donde copiaste los archivos de a2 (.dat o .dbk)
+                Elige la carpeta donde copiaste los archivos de datos (.dat o .dbk)
               </p>
               <p className="truncate text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
                 {selectedFolderLabel || lastA2Folder || activeMeta?.sourcePath
                   ? `Última ruta: ${selectedFolderLabel || activeMeta?.sourcePath || lastA2Folder}`
-                  : 'Ejemplo: Desktop\\a2Softway\\Empre001\\Data'}
+                  : 'Incluye inventario, costos/precios, categorías y opcionalmente detalle de ventas.'}
               </p>
               {activeMeta?.importedAt && (
                 <p className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
@@ -352,31 +358,30 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
 
             <button
               type="button"
-              disabled={loadingFolder || !isElectron}
+              disabled={loadingFolder || !canUpdateData}
               onClick={handleSelectAndRead}
               className="flex shrink-0 items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {loadingFolder ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Leyendo a2...
+                  Actualizando data...
                 </>
               ) : (
                 <>
                   <FolderOpen className="h-4 w-4" />
-                  Seleccionar carpeta de datos a2
+                  Seleccionar carpeta de datos
                 </>
               )}
             </button>
           </div>
 
-          {!isElectron && (
+          {!canUpdateData && (
             <div className="flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
               <p>
-                Para leer una nueva copia local de archivos a2, abre esta opción desde la{' '}
-                <strong>aplicación de escritorio Windows</strong>. Desde aquí puedes ver y usar
-                los datos ya sincronizados en la PC Principal.
+                Solo la <strong>PC Principal (Servidor)</strong> puede actualizar la data para
+                evitar errores o sobrescrituras accidentales desde los equipos conectados.
               </p>
             </div>
           )}
@@ -389,41 +394,60 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
           )}
 
           {/* Resumen KPI */}
-          {activeMeta && (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-3 dark:border-white/10 dark:bg-slate-800/50">
-                <p className="text-[11px] font-semibold text-slate-500">
-                  Catálogo General a2 (aparte)
-                </p>
-                <p className="mt-1 text-xl font-extrabold text-slate-900 dark:text-slate-100">
-                  {activeMeta.generalCount.toLocaleString('es-VE')}
-                </p>
-                <p className="text-[10px] text-slate-500">
-                  Indexado en servidor (máx. 50/pág)
-                </p>
-              </div>
-              <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/70 p-3 dark:border-emerald-500/20 dark:bg-emerald-950/30">
-                <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                  Verduras y Hortalizas en a2
-                </p>
-                <p className="mt-1 text-xl font-extrabold text-emerald-800 dark:text-emerald-200">
-                  {activeMeta.verdurasCount.toLocaleString('es-VE')}
-                </p>
-                <p className="text-[10px] text-emerald-700/80 dark:text-emerald-400">
-                  Incluye costos, utilidad % y precio con IVA
-                </p>
-              </div>
-              <div className="rounded-2xl border border-purple-200/80 bg-purple-50/70 p-3 dark:border-purple-500/20 dark:bg-purple-950/30">
-                <p className="text-[11px] font-semibold text-purple-700 dark:text-purple-300">
-                  Coincidencias en tus Verduras
-                </p>
-                <p className="mt-1 text-xl font-extrabold text-purple-800 dark:text-purple-200">
-                  {matchedCount} / {sortedProducts.length}
-                </p>
-                <p className="text-[10px] text-purple-700/80 dark:text-purple-400">
-                  {selectedUpdates.length} marcadas para actualizar
-                </p>
-              </div>
+          {(activeMeta || activeSalesMeta) && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {activeMeta && (
+                <>
+                  <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-3 dark:border-white/10 dark:bg-slate-800/50">
+                    <p className="text-[11px] font-semibold text-slate-500">
+                      Catálogo General
+                    </p>
+                    <p className="mt-1 text-xl font-extrabold text-slate-900 dark:text-slate-100">
+                      {activeMeta.generalCount.toLocaleString('es-VE')}
+                    </p>
+                    <p className="text-[10px] text-slate-500">
+                      Indexado en servidor (máx. 50/pág)
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/70 p-3 dark:border-emerald-500/20 dark:bg-emerald-950/30">
+                    <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      Verduras y Hortalizas
+                    </p>
+                    <p className="mt-1 text-xl font-extrabold text-emerald-800 dark:text-emerald-200">
+                      {activeMeta.verdurasCount.toLocaleString('es-VE')}
+                    </p>
+                    <p className="text-[10px] text-emerald-700/80 dark:text-emerald-400">
+                      Costos, utilidad % y precio con IVA
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-purple-200/80 bg-purple-50/70 p-3 dark:border-purple-500/20 dark:bg-purple-950/30">
+                    <p className="text-[11px] font-semibold text-purple-700 dark:text-purple-300">
+                      Coincidencias Verduras
+                    </p>
+                    <p className="mt-1 text-xl font-extrabold text-purple-800 dark:text-purple-200">
+                      {matchedCount} / {sortedProducts.length}
+                    </p>
+                    <p className="text-[10px] text-purple-700/80 dark:text-purple-400">
+                      {selectedUpdates.length} marcadas para aplicar
+                    </p>
+                  </div>
+                </>
+              )}
+              {activeSalesMeta && (
+                <div className="rounded-2xl border border-sky-200/80 bg-sky-50/70 p-3 dark:border-sky-500/20 dark:bg-sky-950/30">
+                  <p className="text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                    Registro de Ventas
+                  </p>
+                  <p className="mt-1 text-xl font-extrabold text-sky-900 dark:text-sky-100">
+                    {activeSalesMeta.totalDays} días
+                  </p>
+                  <p className="text-[10px] text-sky-700/90 dark:text-sky-300">
+                    {activeSalesMeta.minDate
+                      ? `${formatDateDisplay(activeSalesMeta.minDate)} al ${formatDateDisplay(activeSalesMeta.maxDate)} · sin duplicados`
+                      : 'Sin registros'}
+                  </p>
+                </div>
+              )}
             </div>
           )}
 
@@ -483,10 +507,10 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
                       <tr>
                         <th className="w-10 px-3 py-2 text-center">✓</th>
                         <th className="px-3 py-2">Verdura en Control</th>
-                        <th className="px-3 py-2">Vínculo en a2 (recordado)</th>
+                        <th className="px-3 py-2">Vínculo en catálogo (recordado)</th>
                         <th className="px-3 py-2 text-right">Costo</th>
                         <th className="px-3 py-2 text-right">Utilidad %</th>
-                        <th className="px-3 py-2 text-right">Venta a2</th>
+                        <th className="px-3 py-2 text-right">Precio Venta</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 bg-white dark:divide-white/5 dark:bg-slate-900">
@@ -596,14 +620,10 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
             <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200 py-10 text-center dark:border-white/10">
               <RefreshCw className="h-8 w-8 text-slate-300" />
               <p className="mt-2 text-sm font-bold text-slate-700 dark:text-slate-200">
-                Aún no has cargado una carpeta de a2
+                Aún no has cargado una carpeta de datos
               </p>
               <p className="mt-1 max-w-md text-xs text-slate-500">
-                Pulsa &quot;Seleccionar carpeta de datos a2&quot; y elige tu copia de{' '}
-                <code className="rounded bg-slate-100 px-1 py-0.5 text-[11px] dark:bg-slate-800">
-                  Empre001\Data
-                </code>
-                . Al instante se indexarán los 13,000+ productos y podrás actualizar tus verduras.
+                Pulsa &quot;Seleccionar carpeta de datos&quot; y elige la carpeta con los archivos copiados. Al instante se actualizará el catálogo, las ventas y tus verduras.
               </p>
             </div>
           )}
