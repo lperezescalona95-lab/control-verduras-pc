@@ -188,6 +188,14 @@ function parseDbisamTable(filePath) {
     return buf[p + 1];
   }
 
+  function readInt32(slot, fieldName) {
+    const f = fields[fieldName];
+    if (!f) return null;
+    const p = dataStart + slot * stride + f.offset;
+    if (p + 4 >= buf.length || buf[p] === 0) return null;
+    return buf.readInt32LE(p + 1);
+  }
+
   function readDouble(slot, fieldName) {
     const f = fields[fieldName];
     if (!f) return null;
@@ -202,6 +210,7 @@ function parseDbisamTable(filePath) {
     isDeleted,
     readString,
     readBool,
+    readInt32,
     readDouble,
   };
 }
@@ -225,27 +234,51 @@ function readClientsMap(resolvedDir) {
   return map;
 }
 
-function readSMonedaRate(resolvedDir) {
+function validExchangeRate(value) {
+  return value !== null && Number.isFinite(value) && value > 1 && value < 100000
+    ? round2(value)
+    : 0;
+}
+
+function readSMonedaInfo(resolvedDir) {
+  const monedaIsUsd = new Map();
+  let rateHint = 0;
   const monPath = findTableFile(resolvedDir, 'SMoneda');
-  if (!monPath) return 0;
+  if (!monPath) return { rateHint, monedaIsUsd };
   try {
     const tMon = parseDbisamTable(monPath);
     for (let r = 0; r < tMon.recordSlots; r += 1) {
       if (tMon.isDeleted(r)) continue;
+      const code = tMon.readInt32(r, 'FM_CODE');
       const factor = tMon.readDouble(r, 'FM_FACTOR');
       const cambio = tMon.readDouble(r, 'FM_CAMBIO');
-      const candidate =
-        factor !== null && Number.isFinite(factor) && factor > 1 && factor < 100000
+      const effFactor =
+        factor !== null && Number.isFinite(factor) && factor > 0
           ? factor
-          : cambio !== null && Number.isFinite(cambio) && cambio > 1 && cambio < 100000
+          : cambio !== null && Number.isFinite(cambio) && cambio > 0
             ? cambio
             : 0;
-      if (candidate > 1) return round2(candidate);
+      const isUsd = effFactor > 1 && effFactor < 100000;
+      if (code !== null) {
+        monedaIsUsd.set(code, isUsd);
+      }
+      if (rateHint === 0 && isUsd) {
+        rateHint = round2(effFactor);
+      }
     }
   } catch {
     // opcional
   }
-  return 0;
+  return { rateHint, monedaIsUsd };
+}
+
+function resolveCurrencyFromMoneda(monedaIsUsd, monedaCode, factorCambio) {
+  if (monedaCode !== null && monedaIsUsd.has(monedaCode)) {
+    return monedaIsUsd.get(monedaCode) ? 'USD' : 'BS';
+  }
+  if (validExchangeRate(factorCambio) > 1) return 'USD';
+  if (monedaCode === 2 || monedaCode === 6) return 'USD';
+  return 'BS';
 }
 
 function medianOf(arr) {
@@ -263,7 +296,7 @@ function readSalesFromFolder(resolvedDir) {
 
   // Leer clientes, moneda y encabezados de operacion (opcionales)
   const clientsMap = readClientsMap(resolvedDir);
-  const monedaRateHint = readSMonedaRate(resolvedDir);
+  const { rateHint: monedaRateHint, monedaIsUsd } = readSMonedaInfo(resolvedDir);
   const opPath = findTableFile(resolvedDir, 'SOperacionInv');
   const opDocsMap = new Map();
   const ratesSamplesByDay = Object.create(null);
@@ -296,7 +329,9 @@ function readSalesFromFolder(resolvedDir) {
     const oPers = oFields.FTI_PERSONACONTACTO;
     const oRif = oFields.FTI_RIFCLIENTE;
     const oTot = oFields.FTI_TOTALNETO;
+    const oMoneda = oFields.FTI_MONEDA;
     const oFactor = oFields.FTI_FACTORCAMBIO;
+    const oFactorRef = oFields.FTI_FACTORREFERENCIA;
 
     if (oAuto && oTipo && oSt && oLast > 0) {
       const oStart = 512 + oCount * 768;
@@ -356,8 +391,11 @@ function readSalesFromFolder(resolvedDir) {
         const clientRif = readOStr(base, oRif) || (clientRec ? clientRec.rif : '') || '';
         const totalNetoRaw = oTot && ob[base + oTot.offset] !== 0 ? ob.readDoubleLE(base + oTot.offset + 1) : 0;
         const totalNeto = Number.isFinite(totalNetoRaw) && totalNetoRaw >= 0 ? round2(totalNetoRaw) : 0;
-        const factorRaw = oFactor && ob[base + oFactor.offset] !== 0 ? ob.readDoubleLE(base + oFactor.offset + 1) : 0;
-        const exchangeRate = Number.isFinite(factorRaw) && factorRaw > 1 && factorRaw < 100000 ? round2(factorRaw) : 0;
+        const monedaCode = oMoneda && ob[base + oMoneda.offset] !== 0 ? ob.readInt32LE(base + oMoneda.offset + 1) : null;
+        const factorCambioRaw = oFactor && ob[base + oFactor.offset] !== 0 ? ob.readDoubleLE(base + oFactor.offset + 1) : 0;
+        const factorRefRaw = oFactorRef && ob[base + oFactorRef.offset] !== 0 ? ob.readDoubleLE(base + oFactorRef.offset + 1) : 0;
+        const currency = resolveCurrencyFromMoneda(monedaIsUsd, monedaCode, factorCambioRaw);
+        const exchangeRate = validExchangeRate(factorCambioRaw) || validExchangeRate(factorRefRaw);
         const channel = isCaja ? 'caja' : 'nota';
 
         if (exchangeRate > 1 && dateIso) {
@@ -369,6 +407,7 @@ function readSalesFromFolder(resolvedDir) {
           key: `${channel}-${auto}`,
           auto,
           channel,
+          currency,
           docNumber,
           date: dateIso,
           clientCode,
@@ -409,6 +448,8 @@ function readSalesFromFolder(resolvedDir) {
   const fQty = fields.FDI_CANTIDAD;
   const fOpAuto = fields.FDI_OPERACION_AUTOINCREMENT;
   const fPrice = fields.FDI_PRECIODEVENTA;
+  const fMoneda = fields.FDI_MONEDA;
+  const fFactor = fields.FDI_FACTORCAMBIO;
 
   if (!fTipo || !fStatus || !fDate || !fCode || !fQty || lastEnd === 0) {
     return null;
@@ -468,63 +509,81 @@ function readSalesFromFolder(resolvedDir) {
       dayMap = Object.create(null);
       byDay[isoDate] = dayMap;
     }
-    let pair = dayMap[code];
-    if (!pair) {
-      pair = [0, 0];
-      dayMap[code] = pair;
+    let entry = dayMap[code];
+    if (!entry) {
+      entry = { cajaQty: 0, notaQty: 0, cajaUsd: 0, cajaBs: 0, notaUsd: 0, notaBs: 0 };
+      dayMap[code] = entry;
     }
-    if (isCaja) {
-      pair[0] += qty;
-      cajaRows += 1;
+
+    const lineChannel = isCaja ? 'caja' : 'nota';
+    let doc = null;
+    if (opDocsMap.size > 0 && fOpAuto && buf[base + fOpAuto.offset] !== 0) {
+      const opAuto = buf.readInt32LE(base + fOpAuto.offset + 1);
+      const candidate = opDocsMap.get(opAuto);
+      if (candidate && candidate.channel === lineChannel) {
+        doc = candidate;
+      }
+    }
+
+    const unitPriceRaw =
+      fPrice && buf[base + fPrice.offset] !== 0
+        ? buf.readDoubleLE(base + fPrice.offset + 1)
+        : 0;
+    const unitPrice =
+      Number.isFinite(unitPriceRaw) && unitPriceRaw >= 0 && unitPriceRaw < 1_000_000_000
+        ? round2(unitPriceRaw)
+        : 0;
+
+    let lineCurrency;
+    let lineRate;
+    if (doc) {
+      lineCurrency = doc.currency;
+      lineRate = doc.exchangeRate;
     } else {
-      pair[1] += qty;
+      const lineMonedaCode =
+        fMoneda && buf[base + fMoneda.offset] !== 0
+          ? buf.readInt32LE(base + fMoneda.offset + 1)
+          : null;
+      const lineFactorRaw =
+        fFactor && buf[base + fFactor.offset] !== 0
+          ? buf.readDoubleLE(base + fFactor.offset + 1)
+          : 0;
+      lineCurrency = resolveCurrencyFromMoneda(monedaIsUsd, lineMonedaCode, lineFactorRaw);
+      lineRate = validExchangeRate(lineFactorRaw);
+      if (lineRate > 1 && isoDate) {
+        if (!ratesSamplesByDay[isoDate]) ratesSamplesByDay[isoDate] = [];
+        ratesSamplesByDay[isoDate].push(lineRate);
+      }
+    }
+
+    if (isCaja) {
+      entry.cajaQty += qty;
+      cajaRows += 1;
+      if (unitPrice > 0) {
+        if (lineCurrency === 'USD') entry.cajaUsd += qty * unitPrice;
+        else if (lineRate > 1) entry.cajaUsd += (qty * unitPrice) / lineRate;
+        else entry.cajaBs += qty * unitPrice;
+      }
+    } else {
+      entry.notaQty += qty;
       notaRows += 1;
+      if (unitPrice > 0) {
+        if (lineCurrency === 'USD') entry.notaUsd += qty * unitPrice;
+        else if (lineRate > 1) entry.notaUsd += (qty * unitPrice) / lineRate;
+        else entry.notaBs += qty * unitPrice;
+      }
     }
 
     // Vincular linea al documento de operacion (Factura o Nota de Entrega)
-    if (opDocsMap.size > 0 && fOpAuto && buf[base + fOpAuto.offset] !== 0) {
-      const opAuto = buf.readInt32LE(base + fOpAuto.offset + 1);
-      const doc = opDocsMap.get(opAuto);
-      const lineChannel = isCaja ? 'caja' : 'nota';
-      if (doc && doc.channel === lineChannel) {
-        if (!doc.date) doc.date = isoDate;
-        const unitPriceRaw =
-          fPrice && buf[base + fPrice.offset] !== 0
-            ? buf.readDoubleLE(base + fPrice.offset + 1)
-            : 0;
-        const unitPrice =
-          Number.isFinite(unitPriceRaw) && unitPriceRaw >= 0 && unitPriceRaw < 1_000_000
-            ? round2(unitPriceRaw)
-            : 0;
-        doc.lines.push([code, Math.round(qty * 1000) / 1000, unitPrice]);
-      }
+    if (doc) {
+      if (!doc.date) doc.date = isoDate;
+      doc.lines.push([code, Math.round(qty * 1000) / 1000, unitPrice]);
     }
   }
 
-  // Redondear a 3 decimales y convertir a objetos planos serializables
   const dates = Object.keys(byDay).sort();
-  const cleanByDay = {};
-  for (let i = 0; i < dates.length; i += 1) {
-    const d = dates[i];
-    const src = byDay[d];
-    const dst = {};
-    const codes = Object.keys(src);
-    for (let j = 0; j < codes.length; j += 1) {
-      const c = codes[j];
-      dst[c] = [
-        Math.round(src[c][0] * 1000) / 1000,
-        Math.round(src[c][1] * 1000) / 1000,
-      ];
-    }
-    cleanByDay[d] = dst;
-  }
 
-  // Compactar documentos con lineas
-  const docs = opPath
-    ? Array.from(opDocsMap.values()).filter((d) => d.lines.length > 0 && d.date)
-    : null;
-
-  // Calcular tasa diaria (mediana de FTI_FACTORCAMBIO por fecha)
+  // Calcular tasa diaria (mediana de FTI_FACTORCAMBIO / FTI_FACTORREFERENCIA por fecha)
   const ratesByDay = {};
   const rateDates = Object.keys(ratesSamplesByDay).sort();
   for (let i = 0; i < rateDates.length; i += 1) {
@@ -538,6 +597,34 @@ function readSalesFromFolder(resolvedDir) {
       ratesByDay[latestDay] = monedaRateHint;
     }
   }
+
+  // Redondear a 3 decimales (qty) y 2 decimales (USD) y convertir a objetos planos serializables
+  const cleanByDay = {};
+  for (let i = 0; i < dates.length; i += 1) {
+    const d = dates[i];
+    const dayRate = ratesByDay[d] || 0;
+    const src = byDay[d];
+    const dst = {};
+    const codes = Object.keys(src);
+    for (let j = 0; j < codes.length; j += 1) {
+      const c = codes[j];
+      const entry = src[c];
+      const finalCajaUsd = round2(entry.cajaUsd + (dayRate > 1 ? entry.cajaBs / dayRate : 0));
+      const finalNotaUsd = round2(entry.notaUsd + (dayRate > 1 ? entry.notaBs / dayRate : 0));
+      dst[c] = [
+        Math.round(entry.cajaQty * 1000) / 1000,
+        Math.round(entry.notaQty * 1000) / 1000,
+        finalCajaUsd,
+        finalNotaUsd,
+      ];
+    }
+    cleanByDay[d] = dst;
+  }
+
+  // Compactar documentos con lineas
+  const docs = opPath
+    ? Array.from(opDocsMap.values()).filter((d) => d.lines.length > 0 && d.date)
+    : null;
 
   return {
     byDay: cleanByDay,

@@ -40,6 +40,7 @@ export function computeMeatSummary(rec: MeatReconciliation) {
     const { caja, nota, effTotal } = getCutSplit(c, rec.includeNotas !== false);
     const effNota = rec.includeNotas !== false ? nota : 0;
     const price = Number(c.price) || 0;
+    const cost = Number(c.cost) || 0;
     const cava = Number(c.finalCavaQty) || 0;
 
     if (c.countKg) {
@@ -48,8 +49,8 @@ export function computeMeatSummary(rec: MeatReconciliation) {
       soldCanalKg += effTotal;
     }
     soldCajaUsd += caja * price;
-    soldNotaUsd += effNota * price;
-    totalSalesUsd += effTotal * price;
+    soldNotaUsd += effNota * cost;
+    totalSalesUsd += caja * price + effNota * cost;
     finalCavaKg += cava;
     finalCavaUsd += cava * price;
   }
@@ -153,7 +154,7 @@ export async function exportMeatToPdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.text(
-    `2. VENTAS POR CORTE (${rec.includeNotas ? 'Caja + Notas de Entrega' : 'Solo Caja'})`,
+    `2. VENTAS POR CORTE (${rec.includeNotas ? 'Caja a Precio Venta · Notas de Entrega a Costo' : 'Solo Caja'})`,
     12,
     y
   );
@@ -161,11 +162,13 @@ export async function exportMeatToPdf(
   autoTable(doc, {
     startY: y + 2,
     margin: { left: 12, right: 12 },
-    head: [['Corte / Subproducto', 'Kg?', 'Caja', 'Notas', 'Total', 'Precio $', 'Venta $']],
+    head: [['Corte / Subproducto', 'Kg?', 'Caja', 'Notas', 'Total', 'Precio $', 'Costo $', 'Total $']],
     body: [
       ...(rec.cuts || []).map((c) => {
         const { caja, nota, effTotal } = getCutSplit(c, rec.includeNotas !== false);
         const effNota = rec.includeNotas !== false ? nota : 0;
+        const cost = Number(c.cost) || 0;
+        const rowTotalUsd = caja * (Number(c.price) || 0) + effNota * cost;
         return [
           c.name,
           c.countKg ? 'Sí' : 'No',
@@ -173,7 +176,8 @@ export async function exportMeatToPdf(
           effNota.toFixed(3),
           effTotal.toFixed(3),
           fmtUsd(c.price),
-          fmtUsd(effTotal * c.price),
+          fmtUsd(cost),
+          fmtUsd(rowTotalUsd),
         ];
       }),
       [
@@ -183,11 +187,12 @@ export async function exportMeatToPdf(
         s.soldNotaCanalKg.toFixed(3),
         s.soldCanalKg.toFixed(3),
         '',
+        '',
         fmtUsd(s.totalSalesUsd),
       ],
     ],
-    styles: { fontSize: 7.2, cellPadding: 1.4 },
-    headStyles: { fillColor: [15, 118, 110], textColor: 255, fontSize: 7.6 },
+    styles: { fontSize: 7.0, cellPadding: 1.3 },
+    headStyles: { fillColor: [15, 118, 110], textColor: 255, fontSize: 7.4 },
     alternateRowStyles: { fillColor: [248, 250, 252] },
     columnStyles: {
       1: { halign: 'center' },
@@ -195,7 +200,8 @@ export async function exportMeatToPdf(
       3: { halign: 'right' },
       4: { halign: 'right', fontStyle: 'bold' },
       5: { halign: 'right' },
-      6: { halign: 'right', fontStyle: 'bold' },
+      6: { halign: 'right' },
+      7: { halign: 'right', fontStyle: 'bold' },
     },
   });
 
@@ -251,7 +257,7 @@ export async function exportMeatToPdf(
     body: [
       ['Inv. Inicial + Canales (Total a Cuadrar)', fmtKg(s.totalCuadrarKg), 'Total Inversión (Reses + Trastes)', fmtUsd(s.totalInversionUsd)],
       ['Vendidos en Caja', fmtKg(s.soldCajaCanalKg), 'Ventas en Caja ($)', fmtUsd(s.soldCajaUsd)],
-      ['Vendidos en Notas de Entrega', fmtKg(s.soldNotaCanalKg), 'Ventas en Notas de Entrega ($)', fmtUsd(s.soldNotaUsd)],
+      ['Vendidos en Notas de Entrega', fmtKg(s.soldNotaCanalKg), 'Notas de Entrega a Costo ($)', fmtUsd(s.soldNotaUsd)],
       ['Total Vendidos (Canal)', fmtKg(s.soldCanalKg), 'Total Ventas ($)', fmtUsd(s.totalSalesUsd)],
       ['Inventario Final en Cava', fmtKg(s.finalCavaKg), 'Valor en Cava (Inv. Final)', fmtUsd(s.finalCavaUsd)],
       [`Merma (${s.mermaPct.toFixed(1)}%)`, fmtKg(s.mermaKg), 'Ganancia en Caja (Ventas - Inv.)', fmtUsd(s.cashProfit)],
@@ -377,56 +383,59 @@ export async function exportMeatToExcel(
     font: { name: 'Calibri', sz: 9, bold: true, color: { rgb: '64748B' } },
     alignment: { horizontal: 'left', vertical: 'center' },
   });
-  ws.F1 = sc(`RIF.: ${rec.companyRif || ''}`, infoStyle);
-  ws.F2 = sc(`DIRECCIÓN: ${rec.companyAddress || ''}`, infoStyle);
+  ws.G1 = sc(`RIF.: ${rec.companyRif || ''}`, infoStyle);
+  ws.G2 = sc(`DIRECCIÓN: ${rec.companyAddress || ''}`, infoStyle);
   merges.push(
     { s: { r: 0, c: 0 }, e: { r: 0, c: 3 } },
     { s: { r: 1, c: 0 }, e: { r: 1, c: 3 } },
-    { s: { r: 0, c: 5 }, e: { r: 0, c: 7 } },
-    { s: { r: 1, c: 5 }, e: { r: 1, c: 7 } }
+    { s: { r: 0, c: 6 }, e: { r: 0, c: 8 } },
+    { s: { r: 1, c: 6 }, e: { r: 1, c: 8 } }
   );
 
   // Banner principal
   ws.A4 = sc('CUADRE DE CARNE', titleStyle);
-  for (let c = 1; c <= 7; c += 1) {
+  for (let c = 1; c <= 8; c += 1) {
     ws[`${String.fromCharCode(65 + c)}4`] = sc('', titleStyle);
   }
-  merges.push({ s: { r: 3, c: 0 }, e: { r: 3, c: 7 } });
+  merges.push({ s: { r: 3, c: 0 }, e: { r: 3, c: 8 } });
 
   ws.A5 = sc(
     `DESDE ${formatDateDisplay(rec.startDate)}  ---  HASTA ${formatDateDisplay(rec.endDate)}`,
     subtitleStyle
   );
-  for (let c = 1; c <= 7; c += 1) {
+  for (let c = 1; c <= 8; c += 1) {
     ws[`${String.fromCharCode(65 + c)}5`] = sc('', subtitleStyle);
   }
-  merges.push({ s: { r: 4, c: 0 }, e: { r: 4, c: 7 } });
+  merges.push({ s: { r: 4, c: 0 }, e: { r: 4, c: 8 } });
 
-  // Bloque 1: INVENTARIO INICIAL (A7:F8)
+  // Bloque 1: INVENTARIO INICIAL (A7:G8)
   ws.A7 = sc('INVENTARIO INICIAL', secHdrLeft(NAVY));
   ws.B7 = sc('PESO (KG)', secHdrStyle(NAVY));
   ws.C7 = sc('', secHdrStyle(NAVY));
   ws.D7 = sc('', secHdrStyle(NAVY));
-  ws.E7 = sc('VALOR ($)', secHdrStyle(NAVY));
-  ws.F7 = sc('', secHdrStyle(NAVY));
-  merges.push({ s: { r: 6, c: 4 }, e: { r: 6, c: 5 } });
+  ws.E7 = sc('', secHdrStyle(NAVY));
+  ws.F7 = sc('VALOR ($)', secHdrStyle(NAVY));
+  ws.G7 = sc('', secHdrStyle(NAVY));
+  merges.push({ s: { r: 6, c: 5 }, e: { r: 6, c: 6 } });
 
   ws.A8 = sc('CARNE ANTERIOR', cellStyle('FFFFFF', 'left', true));
   ws.B8 = sc(s.initialKg, cellStyle('FFFFFF', 'right', true), undefined, '0.000');
   ws.C8 = sc('', cellStyle('FFFFFF'));
   ws.D8 = sc('', cellStyle('FFFFFF'));
-  ws.E8 = sc(s.initialUsd, cellStyle('FFFFFF', 'right', true), undefined, '"$"#,##0.00');
-  ws.F8 = sc('', cellStyle('FFFFFF'));
-  merges.push({ s: { r: 7, c: 4 }, e: { r: 7, c: 5 } });
+  ws.E8 = sc('', cellStyle('FFFFFF'));
+  ws.F8 = sc(s.initialUsd, cellStyle('FFFFFF', 'right', true), undefined, '"$"#,##0.00');
+  ws.G8 = sc('', cellStyle('FFFFFF'));
+  merges.push({ s: { r: 7, c: 5 }, e: { r: 7, c: 6 } });
 
-  // Bloque 2: RECEPCION Y DESPACHO (A10:F...)
+  // Bloque 2: RECEPCION Y DESPACHO (A10:G...)
   ws.A10 = sc('RECEPCION Y DESPACHO', secHdrLeft(NAVY));
   ws.B10 = sc('PESO / UND', secHdrStyle(NAVY));
   ws.C10 = sc('TIPO', secHdrStyle(NAVY));
   ws.D10 = sc('', secHdrStyle(NAVY));
-  ws.E10 = sc('COSTO ($)', secHdrStyle(NAVY));
-  ws.F10 = sc('TOTAL ($)', secHdrStyle(NAVY));
-  merges.push({ s: { r: 9, c: 2 }, e: { r: 9, c: 3 } });
+  ws.E10 = sc('', secHdrStyle(NAVY));
+  ws.F10 = sc('COSTO ($)', secHdrStyle(NAVY));
+  ws.G10 = sc('TOTAL ($)', secHdrStyle(NAVY));
+  merges.push({ s: { r: 9, c: 2 }, e: { r: 9, c: 4 } });
 
   const receptions = rec.receptions && rec.receptions.length > 0 ? rec.receptions : [
     { id: 'empty', label: 'SIN RECEPCION', date: '', type: 'canal' as const, quantity: 0, unitCost: 0 },
@@ -442,14 +451,15 @@ export async function exportMeatToExcel(
     ws[`B${row}`] = sc(Number(r.quantity) || 0, cellStyle(bg, 'right'), undefined, '0.000');
     ws[`C${row}`] = sc(r.type === 'canal' ? 'CANAL' : 'TRASTE', cellStyle(bg, 'center', true));
     ws[`D${row}`] = sc('', cellStyle(bg, 'center'));
-    ws[`E${row}`] = sc(Number(r.unitCost) || 0, cellStyle(bg, 'right'), undefined, '"$"#,##0.00');
-    ws[`F${row}`] = sc(
+    ws[`E${row}`] = sc('', cellStyle(bg, 'center'));
+    ws[`F${row}`] = sc(Number(r.unitCost) || 0, cellStyle(bg, 'right'), undefined, '"$"#,##0.00');
+    ws[`G${row}`] = sc(
       (Number(r.quantity) || 0) * (Number(r.unitCost) || 0),
       cellStyle(bg, 'right', true),
-      `B${row}*E${row}`,
+      `B${row}*F${row}`,
       '"$"#,##0.00'
     );
-    merges.push({ s: { r: row - 1, c: 2 }, e: { r: row - 1, c: 3 } });
+    merges.push({ s: { r: row - 1, c: 2 }, e: { r: row - 1, c: 4 } });
   });
   const recEnd = recStart + receptions.length - 1;
   const recTotalRow = recEnd + 1;
@@ -462,23 +472,25 @@ export async function exportMeatToExcel(
   );
   ws[`C${recTotalRow}`] = sc('', totalStyle('center'));
   ws[`D${recTotalRow}`] = sc('', totalStyle('center'));
-  ws[`E${recTotalRow}`] = sc('', totalStyle('right'));
-  ws[`F${recTotalRow}`] = sc(
+  ws[`E${recTotalRow}`] = sc('', totalStyle('center'));
+  ws[`F${recTotalRow}`] = sc('', totalStyle('right'));
+  ws[`G${recTotalRow}`] = sc(
     s.totalInversionUsd,
     totalStyle('right'),
-    `SUM(F${recStart}:F${recEnd})`,
+    `SUM(G${recStart}:G${recEnd})`,
     '"$"#,##0.00'
   );
-  merges.push({ s: { r: recTotalRow - 1, c: 2 }, e: { r: recTotalRow - 1, c: 3 } });
+  merges.push({ s: { r: recTotalRow - 1, c: 2 }, e: { r: recTotalRow - 1, c: 4 } });
 
-  // Bloque 3: VENTAS POR CORTE (con desglose CAJA y NOTAS DE ENTREGA)
+  // Bloque 3: VENTAS POR CORTE (Caja a Precio Venta · Notas de Entrega a Costo)
   const salesHdrRow = recTotalRow + 2;
   ws[`A${salesHdrRow}`] = sc('DESCRIPCION (VENTAS)', secHdrLeft(TEAL_HDR));
   ws[`B${salesHdrRow}`] = sc('CAJA KG', secHdrStyle(TEAL_HDR));
   ws[`C${salesHdrRow}`] = sc('NOTAS KG', secHdrStyle(TEAL_HDR));
   ws[`D${salesHdrRow}`] = sc('TOTAL KG', secHdrStyle(TEAL_HDR));
   ws[`E${salesHdrRow}`] = sc('PRECIO ($)', secHdrStyle(TEAL_HDR));
-  ws[`F${salesHdrRow}`] = sc('VENTA ($)', secHdrStyle(TEAL_HDR));
+  ws[`F${salesHdrRow}`] = sc('COSTO ($)', secHdrStyle('6D28D9'));
+  ws[`G${salesHdrRow}`] = sc('VENTA ($)', secHdrStyle(TEAL_HDR));
 
   const cuts = rec.cuts || [];
   const cutStart = salesHdrRow + 1;
@@ -489,13 +501,21 @@ export async function exportMeatToExcel(
     const bg = idx % 2 === 1 ? ZEBRA : 'FFFFFF';
     const { caja, nota, effTotal } = getCutSplit(c, rec.includeNotas !== false);
     const effNota = rec.includeNotas !== false ? nota : 0;
+    const price = Number(c.price) || 0;
+    const cost = Number(c.cost) || 0;
 
     ws[`A${row}`] = sc(c.name, cellStyle(bg, 'left', false));
     ws[`B${row}`] = sc(caja, cellStyle(bg, 'right'), undefined, '0.000');
     ws[`C${row}`] = sc(effNota, cellStyle(bg, 'right'), undefined, '0.000');
     ws[`D${row}`] = sc(effTotal, cellStyle(bg, 'right', true), `B${row}+C${row}`, '0.000');
-    ws[`E${row}`] = sc(Number(c.price) || 0, cellStyle(bg, 'right'), undefined, '"$"#,##0.00');
-    ws[`F${row}`] = sc(effTotal * (Number(c.price) || 0), cellStyle(bg, 'right', true), `D${row}*E${row}`, '"$"#,##0.00');
+    ws[`E${row}`] = sc(price, cellStyle(bg, 'right'), undefined, '"$"#,##0.00');
+    ws[`F${row}`] = sc(cost, cellStyle(bg, 'right'), undefined, '"$"#,##0.00');
+    ws[`G${row}`] = sc(
+      caja * price + effNota * cost,
+      cellStyle(bg, 'right', true),
+      `(B${row}*E${row})+(C${row}*F${row})`,
+      '"$"#,##0.00'
+    );
   });
   const cutTotalRow = Math.max(cutStart, cutEnd + 1);
   ws[`A${cutTotalRow}`] = sc('TOTAL VENTAS (CANAL)', totalStyle('left'));
@@ -512,13 +532,15 @@ export async function exportMeatToExcel(
     ws[`C${cutTotalRow}`] = sc(s.soldNotaCanalKg, totalStyle('right'), canalNotaFormula, '0.000');
     ws[`D${cutTotalRow}`] = sc(s.soldCanalKg, totalStyle('right'), `B${cutTotalRow}+C${cutTotalRow}`, '0.000');
     ws[`E${cutTotalRow}`] = sc('', totalStyle('right'));
-    ws[`F${cutTotalRow}`] = sc(s.totalSalesUsd, totalStyle('right'), `SUM(F${cutStart}:F${cutEnd})`, '"$"#,##0.00');
+    ws[`F${cutTotalRow}`] = sc('', totalStyle('right'));
+    ws[`G${cutTotalRow}`] = sc(s.totalSalesUsd, totalStyle('right'), `SUM(G${cutStart}:G${cutEnd})`, '"$"#,##0.00');
   } else {
     ws[`B${cutTotalRow}`] = sc(0, totalStyle('right'), undefined, '0.000');
     ws[`C${cutTotalRow}`] = sc(0, totalStyle('right'), undefined, '0.000');
     ws[`D${cutTotalRow}`] = sc(0, totalStyle('right'), undefined, '0.000');
     ws[`E${cutTotalRow}`] = sc('', totalStyle('right'));
-    ws[`F${cutTotalRow}`] = sc(0, totalStyle('right'), undefined, '"$"#,##0.00');
+    ws[`F${cutTotalRow}`] = sc('', totalStyle('right'));
+    ws[`G${cutTotalRow}`] = sc(0, totalStyle('right'), undefined, '"$"#,##0.00');
   }
 
   // Bloque 4: INVENTARIO FINAL EN CAVA
@@ -527,9 +549,10 @@ export async function exportMeatToExcel(
   ws[`B${cavaHdrRow}`] = sc('PESO (KG)', secHdrStyle(SLATE_HDR));
   ws[`C${cavaHdrRow}`] = sc('', secHdrStyle(SLATE_HDR));
   ws[`D${cavaHdrRow}`] = sc('', secHdrStyle(SLATE_HDR));
-  ws[`E${cavaHdrRow}`] = sc('PRECIO ($)', secHdrStyle(SLATE_HDR));
-  ws[`F${cavaHdrRow}`] = sc('PASIVO ($)', secHdrStyle(SLATE_HDR));
-  merges.push({ s: { r: cavaHdrRow - 1, c: 2 }, e: { r: cavaHdrRow - 1, c: 3 } });
+  ws[`E${cavaHdrRow}`] = sc('', secHdrStyle(SLATE_HDR));
+  ws[`F${cavaHdrRow}`] = sc('PRECIO ($)', secHdrStyle(SLATE_HDR));
+  ws[`G${cavaHdrRow}`] = sc('PASIVO ($)', secHdrStyle(SLATE_HDR));
+  merges.push({ s: { r: cavaHdrRow - 1, c: 2 }, e: { r: cavaHdrRow - 1, c: 4 } });
 
   const cavaCuts = cuts.filter((c) => c.countKg || c.finalCavaQty > 0);
   const cavaStart = cavaHdrRow + 1;
@@ -542,14 +565,15 @@ export async function exportMeatToExcel(
     ws[`B${row}`] = sc(Number(c.finalCavaQty) || 0, cellStyle(bg, 'right'), undefined, '0.000');
     ws[`C${row}`] = sc('', cellStyle(bg));
     ws[`D${row}`] = sc('', cellStyle(bg));
-    ws[`E${row}`] = sc(Number(c.price) || 0, cellStyle(bg, 'right'), undefined, '"$"#,##0.00');
-    ws[`F${row}`] = sc(
+    ws[`E${row}`] = sc('', cellStyle(bg));
+    ws[`F${row}`] = sc(Number(c.price) || 0, cellStyle(bg, 'right'), undefined, '"$"#,##0.00');
+    ws[`G${row}`] = sc(
       (Number(c.finalCavaQty) || 0) * (Number(c.price) || 0),
       cellStyle(bg, 'right', true),
-      `B${row}*E${row}`,
+      `B${row}*F${row}`,
       '"$"#,##0.00'
     );
-    merges.push({ s: { r: row - 1, c: 2 }, e: { r: row - 1, c: 3 } });
+    merges.push({ s: { r: row - 1, c: 2 }, e: { r: row - 1, c: 4 } });
   });
   const cavaTotalRow = Math.max(cavaStart, cavaEnd + 1);
   ws[`A${cavaTotalRow}`] = sc('TOTAL INVENTARIO FINAL', totalStyle('left'));
@@ -561,16 +585,17 @@ export async function exportMeatToExcel(
   );
   ws[`C${cavaTotalRow}`] = sc('', totalStyle('center'));
   ws[`D${cavaTotalRow}`] = sc('', totalStyle('center'));
-  ws[`E${cavaTotalRow}`] = sc('', totalStyle('right'));
-  ws[`F${cavaTotalRow}`] = sc(
+  ws[`E${cavaTotalRow}`] = sc('', totalStyle('center'));
+  ws[`F${cavaTotalRow}`] = sc('', totalStyle('right'));
+  ws[`G${cavaTotalRow}`] = sc(
     s.finalCavaUsd,
     totalStyle('right'),
-    cavaCuts.length > 0 ? `SUM(F${cavaStart}:F${cavaEnd})` : undefined,
+    cavaCuts.length > 0 ? `SUM(G${cavaStart}:G${cavaEnd})` : undefined,
     '"$"#,##0.00'
   );
-  merges.push({ s: { r: cavaTotalRow - 1, c: 2 }, e: { r: cavaTotalRow - 1, c: 3 } });
+  merges.push({ s: { r: cavaTotalRow - 1, c: 2 }, e: { r: cavaTotalRow - 1, c: 4 } });
 
-  // Columna derecha de resumen (H, separada por spacer G)
+  // Columna derecha de resumen (I, separada por spacer H)
   const addSummaryBox = (
     labelRow: number,
     label: string,
@@ -581,13 +606,13 @@ export async function exportMeatToExcel(
     const labelBg = opts?.labelBg || NAVY;
     const valBg = opts?.valBg || 'FFFFFF';
     const valColor = opts?.valColor || '0F172A';
-    ws[`H${labelRow}`] = sc(label, {
+    ws[`I${labelRow}`] = sc(label, {
       fill: { fgColor: { rgb: labelBg } },
       font: { name: 'Calibri', sz: 8.5, bold: true, color: { rgb: 'FFFFFF' } },
       alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
       border: ALL_DARK,
     });
-    ws[`H${labelRow + 1}`] = sc(
+    ws[`I${labelRow + 1}`] = sc(
       value,
       {
         fill: { fgColor: { rgb: valBg } },
@@ -601,7 +626,7 @@ export async function exportMeatToExcel(
   };
 
   addSummaryBox(7, 'TOTAL INVERSION ($)', s.totalInversionUsd, '"$"#,##0.00', {
-    formula: `F${recTotalRow}`,
+    formula: `G${recTotalRow}`,
     big: true,
   });
   addSummaryBox(10, 'PESO EN CURSO (KG)', s.recCanalKg, '0.000', {
@@ -613,7 +638,7 @@ export async function exportMeatToExcel(
     labelBg: SLATE_HDR,
   });
   addSummaryBox(14, 'TOTAL A CUADRAR (KG)', s.totalCuadrarKg, '0.000', {
-    formula: 'H11+H13',
+    formula: 'I11+I13',
   });
   // Merma resaltada en amarillo igual que el Excel original
   addSummaryBox(16, 'MERMA: HUESOS, PELLEJOS Y GRASA', s.mermaKg, '0.000', {
@@ -637,32 +662,34 @@ export async function exportMeatToExcel(
     labelBg: SLATE_HDR,
   });
   addSummaryBox(27, 'DESCUADRE / DIFERENCIA (KG)', s.diffKg, '+0.000;-0.000;0.000', {
-    formula: '(H24+H26+H17)-H15',
+    formula: '(I24+I26+I17)-I15',
     labelBg: Math.abs(s.diffKg) <= s.totalCuadrarKg * 0.03 ? '15803D' : 'B91C1C',
     valColor: Math.abs(s.diffKg) <= s.totalCuadrarKg * 0.03 ? EMERALD_DARK : '991B1B',
   });
   addSummaryBox(30, 'INVERSIÓN ($)', s.totalInversionUsd, '"$"#,##0.00', {
-    formula: `F${recTotalRow}`,
+    formula: `G${recTotalRow}`,
   });
   addSummaryBox(32, 'VENTAS CAJA ($)', s.soldCajaUsd, '"$"#,##0.00', {
+    formula: cuts.length > 0 ? `SUMPRODUCT(B${cutStart}:B${cutEnd},E${cutStart}:E${cutEnd})` : undefined,
     labelBg: TEAL_HDR,
   });
-  addSummaryBox(34, 'VENTAS NOTAS ($)', s.soldNotaUsd, '"$"#,##0.00', {
+  addSummaryBox(34, 'NOTAS A COSTO ($)', s.soldNotaUsd, '"$"#,##0.00', {
+    formula: cuts.length > 0 ? `SUMPRODUCT(C${cutStart}:C${cutEnd},F${cutStart}:F${cutEnd})` : undefined,
     labelBg: '6D28D9',
   });
   addSummaryBox(36, 'TOTAL VENTAS ($)', s.totalSalesUsd, '"$"#,##0.00', {
-    formula: `F${cutTotalRow}`,
+    formula: `G${cutTotalRow}`,
   });
   addSummaryBox(38, 'VALOR CAVA FINAL ($)', s.finalCavaUsd, '"$"#,##0.00', {
-    formula: `F${cavaTotalRow}`,
+    formula: `G${cavaTotalRow}`,
     labelBg: SLATE_HDR,
   });
   addSummaryBox(40, 'GANANCIA EN CAJA ($)', s.cashProfit, '"$"#,##0.00', {
-    formula: 'H37-H31',
+    formula: 'I37-I31',
     labelBg: '0369A1',
   });
   addSummaryBox(42, 'GANANCIA REAL DEL PERÍODO ($)', s.realProfit, '"$"#,##0.00', {
-    formula: 'H41+(H39-E8)',
+    formula: 'I41+(I39-F8)',
     labelBg: EMERALD_DARK,
     valBg: EMERALD_BG,
     valColor: EMERALD_DARK,
@@ -670,14 +697,15 @@ export async function exportMeatToExcel(
   });
 
   const maxRow = Math.max(cavaTotalRow, 43);
-  ws['!ref'] = `A1:H${maxRow}`;
+  ws['!ref'] = `A1:I${maxRow}`;
   ws['!merges'] = merges;
   ws['!cols'] = [
     { wch: 34 },
-    { wch: 13 },
-    { wch: 13 },
-    { wch: 13 },
-    { wch: 13 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
     { wch: 14 },
     { wch: 3 },
     { wch: 30 },

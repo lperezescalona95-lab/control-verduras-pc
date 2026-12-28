@@ -79,6 +79,7 @@ function buildNewReconciliation(
       notaQty: 0,
       soldQty: 0,
       price: tpl.defaultPrice,
+      cost: tpl.defaultCost ?? 0,
       finalCavaQty: 0,
     })),
     createdAt: now,
@@ -181,6 +182,7 @@ export const MeatReconciliationView: React.FC<MeatReconciliationViewProps> = ({
         name: c.name,
         dataCode: c.dataCode,
         defaultPrice: c.price,
+        defaultCost: Number(c.cost) || 0,
         defaultCountKg: c.countKg,
         unitLabel: c.unitLabel,
       }));
@@ -248,6 +250,12 @@ export const MeatReconciliationView: React.FC<MeatReconciliationViewProps> = ({
             notaQty: nextNota,
             soldQty: prev.includeNotas ? nextCaja + nextNota : nextCaja,
             price: entry.salePrice > 0 ? entry.salePrice : c.price,
+            cost:
+              entry.notaUnitCost && entry.notaUnitCost > 0
+                ? entry.notaUnitCost
+                : entry.cost > 0
+                  ? entry.cost
+                  : Number(c.cost) || 0,
           };
         }),
       }));
@@ -283,6 +291,7 @@ export const MeatReconciliationView: React.FC<MeatReconciliationViewProps> = ({
       notaQty: 0,
       soldQty: 0,
       price: 0,
+      cost: 0,
       finalCavaQty: 0,
     };
     updateDraft((prev) => ({ ...prev, cuts: [...prev.cuts, newCut] }));
@@ -741,8 +750,12 @@ export const MeatReconciliationView: React.FC<MeatReconciliationViewProps> = ({
                 </button>
               </div>
 
+              <p className="text-[11px] font-medium text-slate-500">
+                Caja a Precio Venta ($) · Notas de Entrega a Costo ($)
+              </p>
+
               <div className="max-h-[460px] overflow-auto">
-                <table className="w-full min-w-[740px] text-left text-xs">
+                <table className="w-full min-w-[830px] text-left text-xs">
                   <thead className="sticky top-0 bg-slate-100 text-[11px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                     <tr>
                       <th className="px-2 py-2">Corte / Subproducto</th>
@@ -751,13 +764,17 @@ export const MeatReconciliationView: React.FC<MeatReconciliationViewProps> = ({
                       <th className="px-2 py-2 text-right text-purple-700 dark:text-purple-300">Notas Ent.</th>
                       <th className="px-2 py-2 text-right">Total Vend</th>
                       <th className="px-2 py-2 text-right">Precio ($)</th>
-                      <th className="px-2 py-2 text-right">Venta ($)</th>
+                      <th className="px-2 py-2 text-right text-purple-700 dark:text-purple-300">Costo ($)</th>
+                      <th className="px-2 py-2 text-right">Total ($)</th>
                       <th className="w-8 px-1 py-2" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filteredCuts.map((c) => {
                       const { caja, nota, effTotal } = getCutSplit(c, draft.includeNotas);
+                      const costVal = Number(c.cost) || 0;
+                      const effNota = draft.includeNotas ? nota : 0;
+                      const missingNotaCost = draft.includeNotas && nota > 0 && !(costVal > 0);
                       return (
                         <tr key={c.id} className="hover:bg-slate-50/70">
                           <td className="px-2 py-1.5">
@@ -867,8 +884,37 @@ export const MeatReconciliationView: React.FC<MeatReconciliationViewProps> = ({
                               className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold tabular-nums outline-none focus:border-emerald-600 dark:border-white/10 dark:bg-slate-800"
                             />
                           </td>
+                          <td className="px-2 py-1.5 text-right">
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={c.cost || ''}
+                              placeholder="0"
+                              title={
+                                missingNotaCost
+                                  ? 'Este corte tiene Notas de Entrega pero no tiene costo asignado.'
+                                  : 'Costo por kg/und para Notas de Entrega'
+                              }
+                              onChange={(e) =>
+                                updateDraft((p) => ({
+                                  ...p,
+                                  cuts: p.cuts.map((x) =>
+                                    x.id === c.id
+                                      ? { ...x, cost: parseFloat(e.target.value) || 0 }
+                                      : x
+                                  ),
+                                }))
+                              }
+                              className={`w-20 rounded-lg border bg-white px-2 py-1 text-right text-xs font-bold tabular-nums outline-none dark:bg-slate-800 ${
+                                missingNotaCost
+                                  ? 'border-amber-400 bg-amber-50/70 focus:border-amber-600 dark:border-amber-500/60 dark:bg-amber-950/30'
+                                  : 'border-purple-200 focus:border-purple-600 dark:border-purple-500/30'
+                              }`}
+                            />
+                          </td>
                           <td className="px-2 py-1.5 text-right font-extrabold tabular-nums">
-                            {fmtUsd(effTotal * c.price)}
+                            {fmtUsd(caja * c.price + effNota * costVal)}
                           </td>
                           <td className="px-1 py-1.5 text-center">
                             <button
@@ -1055,7 +1101,7 @@ export const MeatReconciliationView: React.FC<MeatReconciliationViewProps> = ({
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Ventas en Notas ($)</span>
+                <span className="text-slate-500">Notas de Entrega a Costo ($)</span>
                 <span className="font-bold tabular-nums text-purple-700 dark:text-purple-300">
                   {fmtUsd(summary.soldNotaUsd)}
                 </span>

@@ -289,6 +289,7 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         categoryName: item.categoryName || 'SIN CATEGORIA',
         isVerdura: Boolean(item.isVerdura),
         salePrice: Number.isFinite(item.salePrice) ? item.salePrice : 0,
+        cost: Number.isFinite(item.cost) ? item.cost : 0,
       };
     }
     saveProductHistoryToDisk();
@@ -509,6 +510,88 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     return a2ByCode.get(code) || historicalProducts[code] || null;
   }
 
+  function resolveDocCurrency(doc) {
+    if (doc && (doc.currency === 'USD' || doc.currency === 'BS')) return doc.currency;
+    return doc && doc.channel === 'nota' && Number(doc.exchangeRate) > 1 ? 'USD' : 'BS';
+  }
+
+  function computeDocDetailData(doc) {
+    const isNota = doc.channel === 'nota';
+    const currency = resolveDocCurrency(doc);
+    const rate = resolveRateForDate(doc.date, doc.exchangeRate);
+    let totalQty = 0;
+    let totalBsCalc = 0;
+    let totalUsdCalc = 0;
+    const lines = doc.lines.map(([code, qty, unitPriceRaw]) => {
+      const prod = resolveProductInfo(code);
+      const qNum = Number(qty) || 0;
+      const rawPrice = Number(unitPriceRaw) > 0 ? Number(unitPriceRaw) : 0;
+      const fallbackUsd = isNota ? Number(prod?.cost) || 0 : Number(prod?.salePrice) || 0;
+
+      let unitPriceUsd = 0;
+      let subtotalUsd = 0;
+      let unitPriceBs = 0;
+      let subtotalBs = 0;
+
+      if (currency === 'USD') {
+        unitPriceUsd = rawPrice > 0 ? round2(rawPrice) : round2(fallbackUsd);
+        subtotalUsd = round2(qNum * unitPriceUsd);
+        unitPriceBs = rate > 0 ? round2(unitPriceUsd * rate) : 0;
+        subtotalBs = rate > 0 ? round2(subtotalUsd * rate) : 0;
+      } else {
+        unitPriceBs =
+          rawPrice > 0
+            ? round2(rawPrice)
+            : rate > 0 && fallbackUsd > 0
+              ? round2(fallbackUsd * rate)
+              : 0;
+        subtotalBs = round2(qNum * unitPriceBs);
+        unitPriceUsd =
+          rate > 0 && unitPriceBs > 0 ? round2(unitPriceBs / rate) : round2(fallbackUsd);
+        subtotalUsd =
+          rate > 0 && subtotalBs > 0 ? round2(subtotalBs / rate) : round2(qNum * unitPriceUsd);
+      }
+
+      totalQty += qNum;
+      totalBsCalc += subtotalBs;
+      totalUsdCalc += subtotalUsd;
+
+      return {
+        code,
+        name: prod?.name || `Producto ${code}`,
+        categoryName: prod?.categoryName || 'SIN CATEGORIA',
+        qty: qNum,
+        unitPrice: unitPriceUsd,
+        subtotal: subtotalUsd,
+        unitPriceBs,
+        subtotalBs,
+        unitPriceUsd,
+        subtotalUsd,
+      };
+    });
+
+    const docTotalNeto = Number(doc.totalNeto) || 0;
+    let totalBs = 0;
+    let totalUsd = 0;
+    if (currency === 'USD') {
+      totalUsd = round2(docTotalNeto > 0 ? docTotalNeto : totalUsdCalc);
+      totalBs = rate > 0 ? round2(totalUsd * rate) : 0;
+    } else {
+      totalBs = round2(docTotalNeto > 0 ? docTotalNeto : totalBsCalc);
+      totalUsd = rate > 0 && totalBs > 0 ? round2(totalBs / rate) : round2(totalUsdCalc);
+    }
+
+    return {
+      currency,
+      pricingBasis: isNota ? 'cost' : 'sale',
+      rate,
+      totalQty: Math.round(totalQty * 1000) / 1000,
+      totalUsd,
+      totalBs,
+      lines,
+    };
+  }
+
   function getEntityTypesMap() {
     const notasCountByClient = new Map();
     const rifByClient = new Map();
@@ -563,27 +646,46 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         if (filterClient && normClient !== filterClient) continue;
         if (entityMap && entityMap.get(normClient) !== filterEntity) continue;
 
+        const isNota = doc.channel === 'nota';
+        const currency = resolveDocCurrency(doc);
         const docRate = resolveRateForDate(doc.date, doc.exchangeRate);
         for (let i = 0; i < doc.lines.length; i += 1) {
           const line = doc.lines[i];
           const code = line[0];
           const qty = Number(line[1]) || 0;
-          const linePriceBs = Number(line[2]) || 0;
+          const rawPrice = Number(line[2]) > 0 ? Number(line[2]) : 0;
           if (!code || qty <= 0) continue;
           let acc = byCode.get(code);
           if (!acc) {
-            acc = { caja: 0, nota: 0, estBs: 0, hasDayRate: false };
+            acc = { caja: 0, nota: 0, cajaUsd: 0, notaUsd: 0, estBs: 0, hasDayRate: false };
             byCode.set(code, acc);
           }
-          if (doc.channel === 'caja') acc.caja += qty;
-          else acc.nota += qty;
 
-          if (linePriceBs > 0) {
-            acc.estBs += qty * linePriceBs;
+          const prod = resolveProductInfo(code);
+          const fallbackUsd = isNota ? Number(prod?.cost) || 0 : Number(prod?.salePrice) || 0;
+          let lineUsd = 0;
+          let lineBs = 0;
+          if (currency === 'USD') {
+            const uUsd = rawPrice > 0 ? rawPrice : fallbackUsd;
+            lineUsd = qty * uUsd;
+            lineBs = docRate > 0 ? lineUsd * docRate : 0;
+          } else {
+            const uBs = rawPrice > 0 ? rawPrice : docRate > 0 ? fallbackUsd * docRate : 0;
+            lineBs = qty * uBs;
+            lineUsd = docRate > 0 ? lineBs / docRate : qty * fallbackUsd;
+          }
+
+          if (isNota) {
+            acc.nota += qty;
+            acc.notaUsd += lineUsd;
+          } else {
+            acc.caja += qty;
+            acc.cajaUsd += lineUsd;
+          }
+          if (lineBs > 0) {
+            acc.estBs += lineBs;
             acc.hasDayRate = true;
           } else if (docRate > 0) {
-            const pUsd = Number(resolveProductInfo(code)?.salePrice || 0);
-            acc.estBs += qty * pUsd * docRate;
             acc.hasDayRate = true;
           }
         }
@@ -603,20 +705,30 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
           const code = codes[j];
           const pair = dayMap[code];
           if (!Array.isArray(pair)) continue;
-          const caja = Number(pair[0]) || 0;
-          const nota = Number(pair[1]) || 0;
-          const effQtyDay = (channel === 'nota' ? 0 : caja) + (channel === 'caja' ? 0 : nota);
+          const caja = channel === 'nota' ? 0 : Number(pair[0]) || 0;
+          const nota = channel === 'caja' ? 0 : Number(pair[1]) || 0;
+          const effQtyDay = caja + nota;
           if (effQtyDay <= 0) continue;
           let acc = byCode.get(code);
           if (!acc) {
-            acc = { caja: 0, nota: 0, estBs: 0, hasDayRate: false };
+            acc = { caja: 0, nota: 0, cajaUsd: 0, notaUsd: 0, estBs: 0, hasDayRate: false };
             byCode.set(code, acc);
           }
+
+          const prod = resolveProductInfo(code);
+          const rawCajaUsd = pair.length >= 4 && Number(pair[2]) > 0 ? Number(pair[2]) : 0;
+          const rawNotaUsd = pair.length >= 4 && Number(pair[3]) > 0 ? Number(pair[3]) : 0;
+          const dayCajaUsd =
+            caja > 0 ? (rawCajaUsd > 0 ? rawCajaUsd : caja * (Number(prod?.salePrice) || 0)) : 0;
+          const dayNotaUsd =
+            nota > 0 ? (rawNotaUsd > 0 ? rawNotaUsd : nota * (Number(prod?.cost) || 0)) : 0;
+
           acc.caja += caja;
           acc.nota += nota;
+          acc.cajaUsd += dayCajaUsd;
+          acc.notaUsd += dayNotaUsd;
           if (dayRate > 0) {
-            const pUsd = Number(resolveProductInfo(code)?.salePrice || 0);
-            acc.estBs += effQtyDay * pUsd * dayRate;
+            acc.estBs += (dayCajaUsd + dayNotaUsd) * dayRate;
             acc.hasDayRate = true;
           }
         }
@@ -627,6 +739,8 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     let totalCaja = 0;
     let totalNota = 0;
     let totalQtySum = 0;
+    let totalCajaUsd = 0;
+    let totalNotaUsd = 0;
     let totalEstUsd = 0;
     let totalEstBs = 0;
 
@@ -640,7 +754,11 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       const name = prod?.name || `Producto ${code}`;
       const catCode = prod?.categoryCode || 'SIN_CAT';
       const catName = prod?.categoryName || 'SIN CATEGORIA';
-      const salePrice = Number.isFinite(prod?.salePrice) ? prod.salePrice : 0;
+      const salePrice = Number.isFinite(prod?.salePrice) ? round2(prod.salePrice) : 0;
+      let cost = Number.isFinite(prod?.cost) ? round2(prod.cost) : 0;
+      if (cost <= 0 && effNota > 0 && acc.notaUsd > 0) {
+        cost = round2(acc.notaUsd / effNota);
+      }
 
       if (filterCat && catCode !== category) continue;
 
@@ -656,11 +774,15 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         if (!matched) continue;
       }
 
-      const estimatedUsd = round2(effTotal * salePrice);
+      const cajaUsd = round2(acc.cajaUsd);
+      const notaUsd = round2(acc.notaUsd);
+      const estimatedUsd = round2(cajaUsd + notaUsd);
       const estimatedBs = acc.hasDayRate ? round2(acc.estBs) : 0;
       totalCaja += effCaja;
       totalNota += effNota;
       totalQtySum += effTotal;
+      totalCajaUsd += cajaUsd;
+      totalNotaUsd += notaUsd;
       totalEstUsd += estimatedUsd;
       totalEstBs += estimatedBs;
 
@@ -671,9 +793,12 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         categoryName: catName,
         isVerdura: Boolean(prod?.isVerdura),
         salePrice,
+        cost,
         cajaQty: effCaja,
         notaQty: effNota,
         totalQty: effTotal,
+        cajaUsd,
+        notaUsd,
         estimatedUsd,
         estimatedBs,
       });
@@ -688,6 +813,8 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         cajaQty: Math.round(totalCaja * 1000) / 1000,
         notaQty: Math.round(totalNota * 1000) / 1000,
         totalQty: Math.round(totalQtySum * 1000) / 1000,
+        cajaUsd: round2(totalCajaUsd),
+        notaUsd: round2(totalNotaUsd),
         estimatedUsd: round2(totalEstUsd),
         estimatedBs: round2(totalEstBs),
       },
@@ -1549,43 +1676,29 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         if (!ok) continue;
       }
 
-      const rate = resolveRateForDate(doc.date, doc.exchangeRate);
-      let docQty = 0;
-      let docBsCalc = 0;
-      let docUsdFallback = 0;
-      for (let i = 0; i < doc.lines.length; i += 1) {
-        const [code, qty, unitPriceRaw] = doc.lines[i];
-        const qNum = Number(qty) || 0;
-        const pBs = Number(unitPriceRaw) > 0 ? Number(unitPriceRaw) : 0;
-        const pUsdCat = Number(resolveProductInfo(code)?.salePrice || 0);
-        docQty += qNum;
-        docBsCalc += qNum * pBs;
-        docUsdFallback += qNum * pUsdCat;
-      }
-
-      const finalBs = round2(doc.totalNeto > 0 ? doc.totalNeto : docBsCalc);
-      const finalUsd = rate > 0 && finalBs > 0 ? round2(finalBs / rate) : round2(docUsdFallback);
-      const finalQty = Math.round(docQty * 1000) / 1000;
+      const computed = computeDocDetailData(doc);
 
       if (doc.channel === 'caja') facturasCount += 1;
       else notasCount += 1;
-      totalQtyAll += finalQty;
-      totalUsdAll += finalUsd;
-      totalBsAll += finalBs;
+      totalQtyAll += computed.totalQty;
+      totalUsdAll += computed.totalUsd;
+      totalBsAll += computed.totalBs;
 
       matched.push({
         key: doc.key,
         auto: doc.auto || 0,
         channel: doc.channel,
+        currency: computed.currency,
+        pricingBasis: computed.pricingBasis,
         docNumber: doc.docNumber,
         date: doc.date,
         clientName: doc.clientName,
         clientRif: doc.clientRif || '',
         itemsCount: doc.lines.length,
-        totalQty: finalQty,
-        totalUsd: finalUsd,
-        totalBs: finalBs,
-        exchangeRate: rate,
+        totalQty: computed.totalQty,
+        totalUsd: computed.totalUsd,
+        totalBs: computed.totalBs,
+        exchangeRate: computed.rate,
       });
     }
 
@@ -1621,49 +1734,22 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     if (!doc) {
       return res.status(404).json({ error: 'Documento no encontrado.' });
     }
-    const rate = resolveRateForDate(doc.date, doc.exchangeRate);
-    let totalQty = 0;
-    let totalBsCalc = 0;
-    let totalUsdCalc = 0;
-    const lines = doc.lines.map(([code, qty, unitPriceRaw]) => {
-      const prod = resolveProductInfo(code);
-      const qNum = Number(qty) || 0;
-      const pUsdCat = Number(prod?.salePrice || 0);
-      const unitPriceBs = Number(unitPriceRaw) > 0 ? round2(Number(unitPriceRaw)) : rate > 0 ? round2(pUsdCat * rate) : 0;
-      const subtotalBs = round2(qNum * unitPriceBs);
-      const unitPriceUsd = rate > 0 && unitPriceBs > 0 ? round2(unitPriceBs / rate) : round2(pUsdCat);
-      const subtotalUsd = round2(qNum * unitPriceUsd);
-      totalQty += qNum;
-      totalBsCalc += subtotalBs;
-      totalUsdCalc += subtotalUsd;
-      return {
-        code,
-        name: prod?.name || `Producto ${code}`,
-        categoryName: prod?.categoryName || 'SIN CATEGORIA',
-        qty: qNum,
-        unitPrice: unitPriceUsd,
-        subtotal: subtotalUsd,
-        unitPriceBs,
-        subtotalBs,
-        unitPriceUsd,
-        subtotalUsd,
-      };
-    });
-    const totalBs = round2(doc.totalNeto > 0 ? doc.totalNeto : totalBsCalc);
-    const totalUsd = rate > 0 && totalBs > 0 ? round2(totalBs / rate) : round2(totalUsdCalc);
+    const computed = computeDocDetailData(doc);
     return res.json({
       key: doc.key,
       channel: doc.channel,
+      currency: computed.currency,
+      pricingBasis: computed.pricingBasis,
       docNumber: doc.docNumber,
       date: doc.date,
       clientName: doc.clientName,
       clientRif: doc.clientRif || '',
-      itemsCount: lines.length,
-      totalQty: Math.round(totalQty * 1000) / 1000,
-      totalUsd,
-      totalBs,
-      exchangeRate: rate,
-      lines,
+      itemsCount: computed.lines.length,
+      totalQty: computed.totalQty,
+      totalUsd: computed.totalUsd,
+      totalBs: computed.totalBs,
+      exchangeRate: computed.rate,
+      lines: computed.lines,
     });
   });
 
@@ -1679,16 +1765,20 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     const codeSet = new Set(codeList);
 
     const result = {};
+    const notaUsdAcc = Object.create(null);
     for (const code of codeSet) {
       const prod = resolveProductInfo(code);
       result[code] = {
         code,
         name: prod?.name || '',
         salePrice: Number.isFinite(prod?.salePrice) ? prod.salePrice : 0,
+        cost: Number.isFinite(prod?.cost) ? prod.cost : 0,
+        notaUnitCost: 0,
         caja: 0,
         nota: 0,
         total: 0,
       };
+      notaUsdAcc[code] = 0;
     }
 
     const dayKeys = Object.keys(salesData.byDay);
@@ -1703,6 +1793,9 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         if (!Array.isArray(pair)) continue;
         result[code].caja += Number(pair[0]) || 0;
         result[code].nota += Number(pair[1]) || 0;
+        if (pair.length >= 4 && Number(pair[3]) > 0) {
+          notaUsdAcc[code] += Number(pair[3]);
+        }
       }
     }
 
@@ -1711,6 +1804,12 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       entry.caja = Math.round(entry.caja * 1000) / 1000;
       entry.nota = Math.round(entry.nota * 1000) / 1000;
       entry.total = Math.round((entry.caja + (includeNotas ? entry.nota : 0)) * 1000) / 1000;
+      entry.notaUnitCost =
+        entry.nota > 0 && notaUsdAcc[code] > 0
+          ? round2(notaUsdAcc[code] / entry.nota)
+          : entry.cost > 0
+            ? round2(entry.cost)
+            : 0;
     }
 
     return res.json(result);

@@ -90,6 +90,8 @@ export interface SalesClientSummary {
 export interface SalesDocSummary {
   key: string;
   channel: 'caja' | 'nota';
+  currency?: 'USD' | 'BS';
+  pricingBasis?: 'cost' | 'sale';
   docNumber: string;
   date: string;
   clientName: string;
@@ -167,9 +169,12 @@ export interface SalesSummaryItem {
   categoryName: string;
   isVerdura: boolean;
   salePrice: number;
+  cost: number;
   cajaQty: number;
   notaQty: number;
   totalQty: number;
+  cajaUsd?: number;
+  notaUsd?: number;
   estimatedUsd: number;
   estimatedBs: number;
 }
@@ -179,6 +184,8 @@ export interface SalesSummaryTotals {
   cajaQty: number;
   notaQty: number;
   totalQty: number;
+  cajaUsd?: number;
+  notaUsd?: number;
   estimatedUsd: number;
   estimatedBs: number;
 }
@@ -196,6 +203,8 @@ export interface SalesByCodeEntry {
   code: string;
   name: string;
   salePrice: number;
+  cost: number;
+  notaUnitCost?: number;
   caja: number;
   nota: number;
   total: number;
@@ -239,6 +248,7 @@ export interface MeatCutTemplate {
   name: string;
   dataCode?: string;
   defaultPrice: number;
+  defaultCost?: number;
   defaultCountKg: boolean;
   unitLabel: 'Kg' | 'Und' | 'Par';
 }
@@ -262,6 +272,7 @@ export interface MeatCutLine {
   notaQty?: number;
   soldQty: number;
   price: number;
+  cost?: number;
   finalCavaQty: number;
 }
 

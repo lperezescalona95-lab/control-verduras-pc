@@ -864,13 +864,26 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
             </p>
           </div>
           <div className="glass-card rounded-2xl p-3.5">
-            <p className="text-[11px] font-semibold text-slate-500">Total Venta ($)</p>
+            <p className="text-[11px] font-semibold text-slate-500">
+              {channel === 'nota'
+                ? 'Total Notas a Costo ($)'
+                : channel === 'caja'
+                  ? 'Total Venta ($)'
+                  : 'Total ($)'}
+            </p>
             <p className="mt-1 text-xl font-extrabold tabular-nums text-sky-700 dark:text-sky-300">
               {formatCost(totals.estimatedUsd)}
             </p>
+            {channel === 'all' && (totals.cajaUsd || 0) > 0 && (totals.notaUsd || 0) > 0 && (
+              <p className="mt-0.5 text-[10px] font-semibold tabular-nums text-slate-500">
+                Caja {formatCost(totals.cajaUsd || 0)} · Notas (costo) {formatCost(totals.notaUsd || 0)}
+              </p>
+            )}
           </div>
           <div className="glass-card col-span-2 rounded-2xl p-3.5 lg:col-span-1">
-            <p className="text-[11px] font-semibold text-slate-500">Total Venta (Bs.)</p>
+            <p className="text-[11px] font-semibold text-slate-500">
+              {channel === 'nota' ? 'Total Notas a Costo (Bs.)' : 'Total Venta (Bs.)'}
+            </p>
             <p className="mt-1 text-lg font-extrabold tabular-nums text-slate-900 dark:text-slate-100">
               {totals.estimatedBs > 0 ? formatBs(totals.estimatedBs) : '—'}
             </p>
@@ -923,6 +936,11 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
             <span className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[10px] font-bold text-sky-800 dark:border-sky-500/30 dark:bg-sky-950/40 dark:text-sky-300">
               Período: {periodLabel}
             </span>
+            {viewMode === 'productos' && (
+              <span className="rounded-full border border-purple-200 bg-purple-50 px-2.5 py-0.5 text-[10px] font-bold text-purple-800 dark:border-purple-500/30 dark:bg-purple-950/40 dark:text-purple-300">
+                Caja a Precio Venta · Notas a Costo
+              </span>
+            )}
           </div>
 
           {viewMode === 'productos' && (
@@ -963,7 +981,7 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
           </div>
         ) : viewMode === 'productos' ? (
           <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-white/10">
-            <table className="w-full min-w-[820px] text-left text-xs">
+            <table className="w-full min-w-[900px] text-left text-xs">
               <thead className="bg-[#1e3a5f] text-[11px] font-bold text-white">
                 <tr>
                   <th className="px-3 py-2.5">Producto</th>
@@ -972,21 +990,22 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
                   <th className="px-3 py-2.5 text-right">Notas Entrega</th>
                   <th className="px-3 py-2.5 text-right">Total</th>
                   <th className="px-3 py-2.5 text-right">Precio $</th>
-                  <th className="px-3 py-2.5 text-right">Venta Est. $</th>
-                  <th className="px-3 py-2.5 text-right">Venta Est. Bs.</th>
+                  <th className="px-3 py-2.5 text-right">Costo $</th>
+                  <th className="px-3 py-2.5 text-right">Total $</th>
+                  <th className="px-3 py-2.5 text-right">Total Bs.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white dark:divide-white/5 dark:bg-slate-900">
                 {loading ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-8 text-center text-xs text-slate-500">
+                    <td colSpan={9} className="px-4 py-8 text-center text-xs text-slate-500">
                       <Loader2 className="mx-auto mb-1 h-4 w-4 animate-spin text-emerald-700" />
                       Consultando ventas...
                     </td>
                   </tr>
                 ) : items.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-4 py-8 text-center text-xs text-slate-400">
+                    <td colSpan={9} className="px-4 py-8 text-center text-xs text-slate-400">
                       No se encontraron ventas en este rango o filtro.
                     </td>
                   </tr>
@@ -1009,6 +1028,9 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
                       </td>
                       <td className="px-3 py-2 text-right tabular-nums text-slate-600 dark:text-slate-300">
                         {item.salePrice > 0 ? formatCost(item.salePrice) : '—'}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums text-purple-700 dark:text-purple-300">
+                        {item.cost > 0 ? formatCost(item.cost) : '—'}
                       </td>
                       <td className="px-3 py-2 text-right font-bold tabular-nums text-sky-700 dark:text-sky-300">
                         {item.estimatedUsd > 0 ? formatCost(item.estimatedUsd) : '—'}
@@ -1071,7 +1093,7 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
                               : 'bg-emerald-100 text-emerald-800'
                           }`}
                         >
-                          {d.channel === 'nota' ? 'Nota Entrega' : 'Factura'}
+                          {d.channel === 'nota' ? 'Nota Entrega · Costo' : 'Factura'}
                         </span>
                       </td>
                       <td className="px-3 py-2 font-extrabold text-slate-800 dark:text-slate-100">
@@ -1156,7 +1178,7 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
                           : 'bg-emerald-100 text-emerald-800'
                       }`}
                     >
-                      {docDetail.channel === 'nota' ? 'Nota de Entrega' : 'Factura'}
+                      {docDetail.channel === 'nota' ? 'Nota de Entrega (a Costo)' : 'Factura'}
                     </span>
                     <h3 className="text-lg font-extrabold text-slate-900 dark:text-slate-100">
                       #{docDetail.docNumber}
@@ -1195,15 +1217,20 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
             {docDetail && (
               <>
                 <div className="flex-1 overflow-auto overscroll-contain p-4">
-                  <table className="w-full min-w-[680px] text-left text-xs">
+                  <table className="w-full min-w-[760px] text-left text-xs">
                     <thead className="sticky top-0 bg-[#1e3a5f] text-[11px] font-bold text-white">
                       <tr>
                         <th className="px-3 py-2">Código</th>
                         <th className="px-3 py-2">Producto</th>
                         <th className="px-3 py-2 text-right">Cant.</th>
-                        <th className="px-3 py-2 text-right">Precio Bs.</th>
-                        <th className="px-3 py-2 text-right">Subtotal Bs.</th>
+                        <th className="px-3 py-2 text-right">
+                          {docDetail.channel === 'nota' ? 'Costo $' : 'Precio $'}
+                        </th>
+                        <th className="px-3 py-2 text-right">
+                          {docDetail.channel === 'nota' ? 'Costo Bs.' : 'Precio Bs.'}
+                        </th>
                         <th className="px-3 py-2 text-right">Subtotal $</th>
+                        <th className="px-3 py-2 text-right">Subtotal Bs.</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-white/5">
@@ -1217,14 +1244,17 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
                           <td className="px-3 py-2 text-right font-semibold tabular-nums">
                             {formatQuantity(l.qty)}
                           </td>
+                          <td className="px-3 py-2 text-right tabular-nums text-sky-700 dark:text-sky-300">
+                            {l.unitPriceUsd > 0 ? formatCost(l.unitPriceUsd) : '—'}
+                          </td>
                           <td className="px-3 py-2 text-right tabular-nums text-slate-600 dark:text-slate-300">
                             {l.unitPriceBs > 0 ? formatBs(l.unitPriceBs) : '—'}
                           </td>
-                          <td className="px-3 py-2 text-right font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                            {l.subtotalBs > 0 ? formatBs(l.subtotalBs) : '—'}
-                          </td>
                           <td className="px-3 py-2 text-right font-bold tabular-nums text-sky-700 dark:text-sky-300">
                             {l.subtotalUsd > 0 ? formatCost(l.subtotalUsd) : '—'}
+                          </td>
+                          <td className="px-3 py-2 text-right font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                            {l.subtotalBs > 0 ? formatBs(l.subtotalBs) : '—'}
                           </td>
                         </tr>
                       ))}
