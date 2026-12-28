@@ -1,11 +1,15 @@
 !macro customCheckAppRunning
   ; Give Electron a brief moment to exit cleanly during auto-update
   Sleep 600
-  ; Target ONLY the app executable ("Control Verduras.exe"), never the installer or uninstaller itself
+  ; Target the new app executable and legacy "Control Verduras.exe" during rename upgrade
   nsExec::Exec `"$SYSDIR\taskkill.exe" /IM "${APP_EXECUTABLE_FILENAME}" /T`
+  Pop $0
+  nsExec::Exec `"$SYSDIR\taskkill.exe" /IM "Control Verduras.exe" /T`
   Pop $0
   Sleep 400
   nsExec::Exec `"$SYSDIR\taskkill.exe" /F /IM "${APP_EXECUTABLE_FILENAME}" /T`
+  Pop $0
+  nsExec::Exec `"$SYSDIR\taskkill.exe" /F /IM "Control Verduras.exe" /T`
   Pop $0
   Sleep 500
 !macroend

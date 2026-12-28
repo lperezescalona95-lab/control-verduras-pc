@@ -5,7 +5,7 @@ import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import type { SalesDocDetail, SalesSummaryItem, SalesSummaryTotals } from '../types';
-import { formatDateDisplay, formatQuantity } from './storage';
+import { formatBs, formatDateDisplay, formatQuantity } from './storage';
 
 const CHANNEL_LABELS = {
   all: 'Caja + Notas de Entrega',
@@ -21,15 +21,15 @@ export async function exportSalesToPdf(params: {
   channel: 'all' | 'caja' | 'nota';
 }): Promise<{ fileName: string; count: number; mode: 'native' | 'web' }> {
   const { items, totals, startDate, endDate, channel } = params;
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  const pageWidth = 210;
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const pageWidth = 297;
 
   doc.setFillColor(30, 58, 95);
   doc.rect(0, 0, pageWidth, 26, 'F');
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
-  doc.text('REGISTRO DE VENTAS POR PRODUCTO', 14, 11);
+  doc.text('MINI SISTEMA — REGISTRO DE VENTAS POR PRODUCTO', 14, 11);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
@@ -45,7 +45,9 @@ export async function exportSalesToPdf(params: {
       totals.cajaQty
     )}  |  Notas: ${formatQuantity(totals.notaQty)}  |  Total: ${formatQuantity(
       totals.totalQty
-    )}  |  Venta Est.: $${totals.estimatedUsd.toFixed(2)}`,
+    )}  |  Est. $: $${totals.estimatedUsd.toFixed(2)}${
+      totals.estimatedBs > 0 ? `  |  Est. Bs.: ${formatBs(totals.estimatedBs)}` : ''
+    }`,
     14,
     23
   );
@@ -58,15 +60,16 @@ export async function exportSalesToPdf(params: {
     formatQuantity(item.totalQty),
     item.salePrice > 0 ? `$${item.salePrice.toFixed(2)}` : '',
     item.estimatedUsd > 0 ? `$${item.estimatedUsd.toFixed(2)}` : '',
+    item.estimatedBs > 0 ? formatBs(item.estimatedBs) : '',
   ]);
 
   autoTable(doc, {
     startY: 31,
     margin: { left: 10, right: 10, bottom: 16 },
-    head: [['Producto', 'Categoría', 'Caja', 'Notas', 'Total', 'Precio $', 'Venta Est. $']],
+    head: [['Producto', 'Categoría', 'Caja', 'Notas', 'Total', 'Precio $', 'Venta Est. $', 'Venta Est. Bs.']],
     body,
     styles: {
-      fontSize: 7.4,
+      fontSize: 7.5,
       cellPadding: 1.8,
       valign: 'middle',
       textColor: [30, 41, 59],
@@ -79,13 +82,14 @@ export async function exportSalesToPdf(params: {
     },
     alternateRowStyles: { fillColor: [248, 250, 252] },
     columnStyles: {
-      0: { cellWidth: 66 },
-      1: { cellWidth: 32 },
-      2: { cellWidth: 16, halign: 'right' },
-      3: { cellWidth: 16, halign: 'right' },
-      4: { cellWidth: 18, halign: 'right', fontStyle: 'bold' },
-      5: { cellWidth: 18, halign: 'right' },
-      6: { cellWidth: 24, halign: 'right', fontStyle: 'bold' },
+      0: { cellWidth: 92 },
+      1: { cellWidth: 44 },
+      2: { cellWidth: 20, halign: 'right' },
+      3: { cellWidth: 20, halign: 'right' },
+      4: { cellWidth: 22, halign: 'right', fontStyle: 'bold' },
+      5: { cellWidth: 22, halign: 'right' },
+      6: { cellWidth: 25, halign: 'right', fontStyle: 'bold' },
+      7: { cellWidth: 32, halign: 'right', fontStyle: 'bold' },
     },
   });
 
@@ -94,7 +98,7 @@ export async function exportSalesToPdf(params: {
     doc.setPage(p);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text(`Página ${p} de ${pageCount}`, pageWidth / 2, 290, { align: 'center' });
+    doc.text(`Página ${p} de ${pageCount}`, pageWidth / 2, 204, { align: 'center' });
   }
 
   const fileName = `Registro_Ventas_${startDate || 'todo'}_al_${endDate || 'hoy'}.pdf`;
@@ -132,9 +136,9 @@ export async function exportSalesToExcel(params: {
 
   ws.A1 = {
     t: 's',
-    v: `REGISTRO DE VENTAS (${CHANNEL_LABELS[channel]})`,
+    v: `MINI SISTEMA — REGISTRO DE VENTAS (${CHANNEL_LABELS[channel]})`,
   };
-  ws.F1 = {
+  ws.G1 = {
     t: 's',
     v: `${startDate ? formatDateDisplay(startDate) : 'Inicio'} al ${
       endDate ? formatDateDisplay(endDate) : 'Hoy'
@@ -150,8 +154,9 @@ export async function exportSalesToExcel(params: {
     'Total',
     'Precio $',
     'Venta Est. $',
+    'Venta Est. Bs.',
   ];
-  const cols = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+  const cols = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
   headers.forEach((h, i) => {
     ws[`${cols[i]}2`] = { t: 's', v: h };
   });
@@ -168,6 +173,7 @@ export async function exportSalesToExcel(params: {
     ws[`F${r}`] = { t: 'n', f: `D${r}+E${r}`, v: totalVal, z: '#,##0.00' };
     ws[`G${r}`] = item.salePrice > 0 ? { t: 'n', v: item.salePrice, z: '"$"#,##0.00' } : { t: 'z', v: undefined };
     ws[`H${r}`] = item.salePrice > 0 ? { t: 'n', f: `F${r}*G${r}`, v: estVal, z: '"$"#,##0.00' } : { t: 'z', v: undefined };
+    ws[`I${r}`] = item.estimatedBs > 0 ? { t: 'n', v: item.estimatedBs, z: '"Bs. "#,##0.00' } : { t: 'z', v: undefined };
   });
 
   const lastDataRow = Math.max(2, items.length + 2);
@@ -178,9 +184,10 @@ export async function exportSalesToExcel(params: {
     ws[`E${totRow}`] = { t: 'n', f: `SUM(E3:E${lastDataRow})`, v: totals.notaQty, z: '#,##0.00' };
     ws[`F${totRow}`] = { t: 'n', f: `SUM(F3:F${lastDataRow})`, v: totals.totalQty, z: '#,##0.00' };
     ws[`H${totRow}`] = { t: 'n', f: `SUM(H3:H${lastDataRow})`, v: totals.estimatedUsd, z: '"$"#,##0.00' };
+    ws[`I${totRow}`] = { t: 'n', f: `SUM(I3:I${lastDataRow})`, v: totals.estimatedBs, z: '"Bs. "#,##0.00' };
   }
 
-  ws['!ref'] = `A1:H${items.length > 0 ? totRow : 2}`;
+  ws['!ref'] = `A1:I${items.length > 0 ? totRow : 2}`;
   ws['!cols'] = [
     { wch: 14 },
     { wch: 42 },
@@ -190,6 +197,7 @@ export async function exportSalesToExcel(params: {
     { wch: 12 },
     { wch: 12 },
     { wch: 14 },
+    { wch: 18 },
   ];
 
   const wb = XLSX.utils.book_new();
@@ -219,8 +227,8 @@ export async function exportSalesToExcel(params: {
 export async function exportSalesDocToPdf(
   docData: SalesDocDetail
 ): Promise<{ fileName: string; mode: 'native' | 'web' }> {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  const pageWidth = 210;
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const pageWidth = 297;
   const tipoLabel = docData.channel === 'nota' ? 'NOTA DE ENTREGA' : 'FACTURA';
 
   doc.setFillColor(30, 58, 95);
@@ -228,12 +236,16 @@ export async function exportSalesDocToPdf(
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
-  doc.text(`${tipoLabel} #${docData.docNumber}`, 14, 10);
+  doc.text(`MINI SISTEMA — ${tipoLabel} #${docData.docNumber}`, 14, 10);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.text(
-    `Fecha: ${formatDateDisplay(docData.date)}  |  Productos: ${docData.itemsCount}  |  Total: $${docData.totalUsd.toFixed(2)}`,
+    `Fecha: ${formatDateDisplay(docData.date)}  |  Productos: ${docData.itemsCount}  |  Total Bs.: ${formatBs(
+      docData.totalBs
+    )}  |  Total $: $${docData.totalUsd.toFixed(2)}${
+      docData.exchangeRate > 0 ? `  |  Tasa: ${formatBs(docData.exchangeRate)}/$` : ''
+    }`,
     14,
     17
   );
@@ -247,25 +259,27 @@ export async function exportSalesDocToPdf(
   autoTable(doc, {
     startY: 33,
     margin: { left: 10, right: 10, bottom: 16 },
-    head: [['Código', 'Producto', 'Categoría', 'Cant.', 'Precio $', 'Subtotal $']],
+    head: [['Código', 'Producto', 'Categoría', 'Cant.', 'Precio Bs.', 'Subtotal Bs.', 'Subtotal $']],
     body: docData.lines.map((l) => [
       l.code,
       l.name,
       l.categoryName,
       formatQuantity(l.qty),
-      l.unitPrice > 0 ? `$${l.unitPrice.toFixed(2)}` : '',
-      l.subtotal > 0 ? `$${l.subtotal.toFixed(2)}` : '',
+      l.unitPriceBs > 0 ? formatBs(l.unitPriceBs) : '',
+      l.subtotalBs > 0 ? formatBs(l.subtotalBs) : '',
+      l.subtotalUsd > 0 ? `$${l.subtotalUsd.toFixed(2)}` : '',
     ]),
     styles: { fontSize: 7.8, cellPadding: 1.9, textColor: [30, 41, 59] },
     headStyles: { fillColor: [30, 58, 95], textColor: 255, fontSize: 8 },
     alternateRowStyles: { fillColor: [248, 250, 252] },
     columnStyles: {
-      0: { cellWidth: 24 },
-      1: { cellWidth: 74, fontStyle: 'bold' },
-      2: { cellWidth: 32 },
-      3: { cellWidth: 18, halign: 'right' },
-      4: { cellWidth: 20, halign: 'right' },
-      5: { cellWidth: 22, halign: 'right', fontStyle: 'bold' },
+      0: { cellWidth: 26 },
+      1: { cellWidth: 102, fontStyle: 'bold' },
+      2: { cellWidth: 46 },
+      3: { cellWidth: 19, halign: 'right' },
+      4: { cellWidth: 28, halign: 'right' },
+      5: { cellWidth: 30, halign: 'right', fontStyle: 'bold' },
+      6: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
     },
   });
 
@@ -274,7 +288,7 @@ export async function exportSalesDocToPdf(
     doc.setPage(p);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text(`Página ${p} de ${pageCount}`, pageWidth / 2, 290, { align: 'center' });
+    doc.text(`Página ${p} de ${pageCount}`, pageWidth / 2, 204, { align: 'center' });
   }
 
   const safeDoc = docData.docNumber.replace(/[^a-zA-Z0-9_-]/g, '');
@@ -307,11 +321,27 @@ export async function exportSalesDocToExcel(
   const ws: XLSX.WorkSheet = {};
   const tipoLabel = docData.channel === 'nota' ? 'NOTA DE ENTREGA' : 'FACTURA';
   ws.A1 = { t: 's', v: `${tipoLabel} #${docData.docNumber}` };
-  ws.D1 = { t: 's', v: `Fecha: ${formatDateDisplay(docData.date)}` };
-  ws.A2 = { t: 's', v: `Cliente: ${docData.clientName} ${docData.clientRif ? `(${docData.clientRif})` : ''}` };
+  ws.E1 = {
+    t: 's',
+    v: `Fecha: ${formatDateDisplay(docData.date)}${
+      docData.exchangeRate > 0 ? ` · Tasa: Bs. ${docData.exchangeRate.toFixed(2)}/$` : ''
+    }`,
+  };
+  ws.A2 = {
+    t: 's',
+    v: `Cliente: ${docData.clientName} ${docData.clientRif ? `(${docData.clientRif})` : ''}`,
+  };
 
-  const headers = ['Código', 'Producto', 'Categoría', 'Cantidad', 'Precio $', 'Subtotal $'];
-  const cols = ['A', 'B', 'C', 'D', 'E', 'F'];
+  const headers = [
+    'Código',
+    'Producto',
+    'Categoría',
+    'Cantidad',
+    'Precio Bs.',
+    'Subtotal Bs.',
+    'Subtotal $',
+  ];
+  const cols = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
   headers.forEach((h, i) => {
     ws[`${cols[i]}3`] = { t: 's', v: h };
   });
@@ -322,22 +352,25 @@ export async function exportSalesDocToExcel(
     ws[`B${r}`] = { t: 's', v: l.name };
     ws[`C${r}`] = { t: 's', v: l.categoryName };
     ws[`D${r}`] = { t: 'n', v: l.qty, z: '#,##0.00' };
-    ws[`E${r}`] = { t: 'n', v: l.unitPrice, z: '"$"#,##0.00' };
-    ws[`F${r}`] = { t: 'n', f: `D${r}*E${r}`, v: l.subtotal, z: '"$"#,##0.00' };
+    ws[`E${r}`] = { t: 'n', v: l.unitPriceBs, z: '"Bs. "#,##0.00' };
+    ws[`F${r}`] = { t: 'n', f: `D${r}*E${r}`, v: l.subtotalBs, z: '"Bs. "#,##0.00' };
+    ws[`G${r}`] = { t: 'n', v: l.subtotalUsd, z: '"$"#,##0.00' };
   });
 
   const lastRow = Math.max(3, docData.lines.length + 3);
   const totRow = lastRow + 1;
   ws[`B${totRow}`] = { t: 's', v: 'TOTALES' };
   ws[`D${totRow}`] = { t: 'n', f: `SUM(D4:D${lastRow})`, v: docData.totalQty, z: '#,##0.00' };
-  ws[`F${totRow}`] = { t: 'n', f: `SUM(F4:F${lastRow})`, v: docData.totalUsd, z: '"$"#,##0.00' };
-  ws['!ref'] = `A1:F${totRow}`;
+  ws[`F${totRow}`] = { t: 'n', f: `SUM(F4:F${lastRow})`, v: docData.totalBs, z: '"Bs. "#,##0.00' };
+  ws[`G${totRow}`] = { t: 'n', f: `SUM(G4:G${lastRow})`, v: docData.totalUsd, z: '"$"#,##0.00' };
+  ws['!ref'] = `A1:G${totRow}`;
   ws['!cols'] = [
     { wch: 15 },
     { wch: 44 },
     { wch: 24 },
     { wch: 12 },
-    { wch: 12 },
+    { wch: 16 },
+    { wch: 18 },
     { wch: 14 },
   ];
 

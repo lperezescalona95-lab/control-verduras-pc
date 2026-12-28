@@ -216,7 +216,8 @@ function readClientsMap(resolvedDir) {
       if (tCli.isDeleted(r)) continue;
       const code = tCli.readString(r, 'FC_CODIGO');
       const desc = tCli.readString(r, 'FC_DESCRIPCION');
-      if (code && desc) map.set(code, desc);
+      const rif = tCli.readString(r, 'FC_RIF');
+      if (code && desc) map.set(code, { name: desc, rif: rif || '' });
     }
   } catch {
     // opcional
@@ -224,14 +225,48 @@ function readClientsMap(resolvedDir) {
   return map;
 }
 
+function readSMonedaRate(resolvedDir) {
+  const monPath = findTableFile(resolvedDir, 'SMoneda');
+  if (!monPath) return 0;
+  try {
+    const tMon = parseDbisamTable(monPath);
+    for (let r = 0; r < tMon.recordSlots; r += 1) {
+      if (tMon.isDeleted(r)) continue;
+      const factor = tMon.readDouble(r, 'FM_FACTOR');
+      const cambio = tMon.readDouble(r, 'FM_CAMBIO');
+      const candidate =
+        factor !== null && Number.isFinite(factor) && factor > 1 && factor < 100000
+          ? factor
+          : cambio !== null && Number.isFinite(cambio) && cambio > 1 && cambio < 100000
+            ? cambio
+            : 0;
+      if (candidate > 1) return round2(candidate);
+    }
+  } catch {
+    // opcional
+  }
+  return 0;
+}
+
+function medianOf(arr) {
+  if (!arr || arr.length === 0) return 0;
+  const sorted = [...arr].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? round2(sorted[mid])
+    : round2((sorted[mid - 1] + sorted[mid]) / 2);
+}
+
 function readSalesFromFolder(resolvedDir) {
   const salesPath = findTableFile(resolvedDir, 'SDetalleVenta');
   if (!salesPath) return null;
 
-  // Leer clientes y encabezados de operacion (opcionales)
+  // Leer clientes, moneda y encabezados de operacion (opcionales)
   const clientsMap = readClientsMap(resolvedDir);
+  const monedaRateHint = readSMonedaRate(resolvedDir);
   const opPath = findTableFile(resolvedDir, 'SOperacionInv');
   const opDocsMap = new Map();
+  const ratesSamplesByDay = Object.create(null);
 
   if (opPath) {
     const ob = fs.readFileSync(opPath);
@@ -261,6 +296,7 @@ function readSalesFromFolder(resolvedDir) {
     const oPers = oFields.FTI_PERSONACONTACTO;
     const oRif = oFields.FTI_RIFCLIENTE;
     const oTot = oFields.FTI_TOTALNETO;
+    const oFactor = oFields.FTI_FACTORCAMBIO;
 
     if (oAuto && oTipo && oSt && oLast > 0) {
       const oStart = 512 + oCount * 768;
@@ -315,11 +351,19 @@ function readSalesFromFolder(resolvedDir) {
         const docNumber = readOStr(base, oDoc) || String(auto);
         const clientCode = readOStr(base, oResp);
         const contactName = readOStr(base, oPers);
-        const clientName = contactName || clientsMap.get(clientCode) || 'CONSUMIDOR FINAL';
-        const clientRif = readOStr(base, oRif);
+        const clientRec = clientsMap.get(clientCode);
+        const clientName = contactName || (clientRec ? clientRec.name : '') || 'CONSUMIDOR FINAL';
+        const clientRif = readOStr(base, oRif) || (clientRec ? clientRec.rif : '') || '';
         const totalNetoRaw = oTot && ob[base + oTot.offset] !== 0 ? ob.readDoubleLE(base + oTot.offset + 1) : 0;
         const totalNeto = Number.isFinite(totalNetoRaw) && totalNetoRaw >= 0 ? round2(totalNetoRaw) : 0;
+        const factorRaw = oFactor && ob[base + oFactor.offset] !== 0 ? ob.readDoubleLE(base + oFactor.offset + 1) : 0;
+        const exchangeRate = Number.isFinite(factorRaw) && factorRaw > 1 && factorRaw < 100000 ? round2(factorRaw) : 0;
         const channel = isCaja ? 'caja' : 'nota';
+
+        if (exchangeRate > 1 && dateIso) {
+          if (!ratesSamplesByDay[dateIso]) ratesSamplesByDay[dateIso] = [];
+          ratesSamplesByDay[dateIso].push(exchangeRate);
+        }
 
         opDocsMap.set(auto, {
           key: `${channel}-${auto}`,
@@ -331,6 +375,7 @@ function readSalesFromFolder(resolvedDir) {
           clientName,
           clientRif,
           totalNeto,
+          exchangeRate,
           lines: [],
         });
       }
@@ -479,9 +524,25 @@ function readSalesFromFolder(resolvedDir) {
     ? Array.from(opDocsMap.values()).filter((d) => d.lines.length > 0 && d.date)
     : null;
 
+  // Calcular tasa diaria (mediana de FTI_FACTORCAMBIO por fecha)
+  const ratesByDay = {};
+  const rateDates = Object.keys(ratesSamplesByDay).sort();
+  for (let i = 0; i < rateDates.length; i += 1) {
+    const dt = rateDates[i];
+    const med = medianOf(ratesSamplesByDay[dt]);
+    if (med > 1) ratesByDay[dt] = med;
+  }
+  if (monedaRateHint > 1 && dates.length > 0) {
+    const latestDay = dates[dates.length - 1];
+    if (!ratesByDay[latestDay]) {
+      ratesByDay[latestDay] = monedaRateHint;
+    }
+  }
+
   return {
     byDay: cleanByDay,
     docs,
+    ratesByDay,
     stats: {
       daysCount: dates.length,
       docsCount: docs ? docs.length : 0,

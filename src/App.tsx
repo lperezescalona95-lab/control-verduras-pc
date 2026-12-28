@@ -1402,10 +1402,10 @@ export function App() {
               </div>
               <div className="min-w-0">
                 <h1 className="truncate text-sm font-extrabold leading-tight text-slate-900">
-                  Control Verduras
+                  MINI SISTEMA
                 </h1>
                 <p className="truncate text-[10px] font-medium text-slate-500">
-                  Timote · Valencia · LAN
+                  Gestión Integral · LAN
                 </p>
               </div>
             </div>

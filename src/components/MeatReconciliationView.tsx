@@ -20,7 +20,7 @@ import type {
 } from '../types';
 import { DEFAULT_COMPANY_HEADER, INITIAL_MEAT_CUTS } from '../data/meatCuts';
 import { apiGetSalesByCodes } from '../utils/lanClient';
-import { computeMeatSummary, exportMeatToExcel, exportMeatToPdf } from '../utils/meatExport';
+import { computeMeatSummary, exportMeatToExcel, exportMeatToPdf, getCutSplit } from '../utils/meatExport';
 import { generateId, getDaysAgoISO, getTodayISO, normalizeText } from '../utils/storage';
 
 interface MeatReconciliationViewProps {
@@ -75,6 +75,8 @@ function buildNewReconciliation(
       dataCode: tpl.dataCode,
       countKg: tpl.defaultCountKg,
       unitLabel: tpl.unitLabel,
+      cajaQty: 0,
+      notaQty: 0,
       soldQty: 0,
       price: tpl.defaultPrice,
       finalCavaQty: 0,
@@ -238,9 +240,13 @@ export const MeatReconciliationView: React.FC<MeatReconciliationViewProps> = ({
           const entry = map[c.dataCode];
           if (!entry) return c;
           updatedCount += 1;
+          const nextCaja = Number(entry.caja) || 0;
+          const nextNota = Number(entry.nota) || 0;
           return {
             ...c,
-            soldQty: entry.total,
+            cajaQty: nextCaja,
+            notaQty: nextNota,
+            soldQty: prev.includeNotas ? nextCaja + nextNota : nextCaja,
             price: entry.salePrice > 0 ? entry.salePrice : c.price,
           };
         }),
@@ -273,6 +279,8 @@ export const MeatReconciliationView: React.FC<MeatReconciliationViewProps> = ({
       name: 'NUEVO CORTE KG',
       countKg: true,
       unitLabel: 'Kg',
+      cajaQty: 0,
+      notaQty: 0,
       soldQty: 0,
       price: 0,
       finalCavaQty: 0,
@@ -525,9 +533,22 @@ export const MeatReconciliationView: React.FC<MeatReconciliationViewProps> = ({
                   <input
                     type="checkbox"
                     checked={draft.includeNotas}
-                    onChange={(e) =>
-                      updateDraft((p) => ({ ...p, includeNotas: e.target.checked }))
-                    }
+                    onChange={(e) => {
+                      const nextInclude = e.target.checked;
+                      updateDraft((p) => ({
+                        ...p,
+                        includeNotas: nextInclude,
+                        cuts: p.cuts.map((c) => {
+                          const { caja, effTotal } = getCutSplit(c, nextInclude);
+                          return {
+                            ...c,
+                            cajaQty: c.cajaQty !== undefined ? c.cajaQty : caja,
+                            notaQty: c.notaQty !== undefined ? c.notaQty : 0,
+                            soldQty: effTotal,
+                          };
+                        }),
+                      }));
+                    }}
                     className="h-3.5 w-3.5 accent-emerald-700"
                   />
                   Incluir Notas Entrega
@@ -721,109 +742,151 @@ export const MeatReconciliationView: React.FC<MeatReconciliationViewProps> = ({
               </div>
 
               <div className="max-h-[460px] overflow-auto">
-                <table className="w-full min-w-[620px] text-left text-xs">
+                <table className="w-full min-w-[740px] text-left text-xs">
                   <thead className="sticky top-0 bg-slate-100 text-[11px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                     <tr>
                       <th className="px-2 py-2">Corte / Subproducto</th>
                       <th className="px-2 py-2 text-center">Suma Kg</th>
-                      <th className="px-2 py-2 text-right">Cant. Vend</th>
+                      <th className="px-2 py-2 text-right text-emerald-700 dark:text-emerald-300">Caja</th>
+                      <th className="px-2 py-2 text-right text-purple-700 dark:text-purple-300">Notas Ent.</th>
+                      <th className="px-2 py-2 text-right">Total Vend</th>
                       <th className="px-2 py-2 text-right">Precio ($)</th>
                       <th className="px-2 py-2 text-right">Venta ($)</th>
                       <th className="w-8 px-1 py-2" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredCuts.map((c) => (
-                      <tr key={c.id} className="hover:bg-slate-50/70">
-                        <td className="px-2 py-1.5">
-                          <input
-                            type="text"
-                            value={c.name}
-                            onChange={(e) =>
-                              updateDraft((p) => ({
-                                ...p,
-                                cuts: p.cuts.map((x) =>
-                                  x.id === c.id ? { ...x, name: e.target.value } : x
-                                ),
-                              }))
-                            }
-                            className="w-full rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-bold hover:border-slate-200 focus:border-emerald-600 focus:bg-white focus:outline-none dark:focus:bg-slate-800"
-                          />
-                        </td>
-                        <td className="px-2 py-1.5 text-center">
-                          <input
-                            type="checkbox"
-                            checked={c.countKg}
-                            onChange={(e) =>
-                              updateDraft((p) => ({
-                                ...p,
-                                cuts: p.cuts.map((x) =>
-                                  x.id === c.id ? { ...x, countKg: e.target.checked } : x
-                                ),
-                              }))
-                            }
-                            className="h-4 w-4 accent-emerald-700"
-                          />
-                        </td>
-                        <td className="px-2 py-1.5 text-right">
-                          <input
-                            type="number"
-                            step="any"
-                            min="0"
-                            value={c.soldQty || ''}
-                            placeholder="0"
-                            onChange={(e) =>
-                              updateDraft((p) => ({
-                                ...p,
-                                cuts: p.cuts.map((x) =>
-                                  x.id === c.id
-                                    ? { ...x, soldQty: parseFloat(e.target.value) || 0 }
-                                    : x
-                                ),
-                              }))
-                            }
-                            className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold tabular-nums outline-none focus:border-emerald-600 dark:border-white/10 dark:bg-slate-800"
-                          />
-                        </td>
-                        <td className="px-2 py-1.5 text-right">
-                          <input
-                            type="number"
-                            step="any"
-                            min="0"
-                            value={c.price || ''}
-                            placeholder="0"
-                            onChange={(e) =>
-                              updateDraft((p) => ({
-                                ...p,
-                                cuts: p.cuts.map((x) =>
-                                  x.id === c.id
-                                    ? { ...x, price: parseFloat(e.target.value) || 0 }
-                                    : x
-                                ),
-                              }))
-                            }
-                            className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold tabular-nums outline-none focus:border-emerald-600 dark:border-white/10 dark:bg-slate-800"
-                          />
-                        </td>
-                        <td className="px-2 py-1.5 text-right font-extrabold tabular-nums">
-                          {fmtUsd(c.soldQty * c.price)}
-                        </td>
-                        <td className="px-1 py-1.5 text-center">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateDraft((p) => ({
-                                ...p,
-                                cuts: p.cuts.filter((x) => x.id !== c.id),
-                              }))
-                            }
-                            className="rounded p-1 text-slate-400 hover:text-rose-600"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {filteredCuts.map((c) => {
+                      const { caja, nota, effTotal } = getCutSplit(c, draft.includeNotas);
+                      return (
+                        <tr key={c.id} className="hover:bg-slate-50/70">
+                          <td className="px-2 py-1.5">
+                            <input
+                              type="text"
+                              value={c.name}
+                              onChange={(e) =>
+                                updateDraft((p) => ({
+                                  ...p,
+                                  cuts: p.cuts.map((x) =>
+                                    x.id === c.id ? { ...x, name: e.target.value } : x
+                                  ),
+                                }))
+                              }
+                              className="w-full rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-bold hover:border-slate-200 focus:border-emerald-600 focus:bg-white focus:outline-none dark:focus:bg-slate-800"
+                            />
+                          </td>
+                          <td className="px-2 py-1.5 text-center">
+                            <input
+                              type="checkbox"
+                              checked={c.countKg}
+                              onChange={(e) =>
+                                updateDraft((p) => ({
+                                  ...p,
+                                  cuts: p.cuts.map((x) =>
+                                    x.id === c.id ? { ...x, countKg: e.target.checked } : x
+                                  ),
+                                }))
+                              }
+                              className="h-4 w-4 accent-emerald-700"
+                            />
+                          </td>
+                          <td className="px-2 py-1.5 text-right">
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={caja || ''}
+                              placeholder="0"
+                              onChange={(e) => {
+                                const val = parseFloat(e.target.value) || 0;
+                                updateDraft((p) => ({
+                                  ...p,
+                                  cuts: p.cuts.map((x) => {
+                                    if (x.id !== c.id) return x;
+                                    const n = Number(x.notaQty) || 0;
+                                    return {
+                                      ...x,
+                                      cajaQty: val,
+                                      notaQty: n,
+                                      soldQty: p.includeNotas ? val + n : val,
+                                    };
+                                  }),
+                                }));
+                              }}
+                              className="w-20 rounded-lg border border-emerald-200 bg-white px-2 py-1 text-right text-xs font-bold tabular-nums outline-none focus:border-emerald-600 dark:border-emerald-500/30 dark:bg-slate-800"
+                            />
+                          </td>
+                          <td className="px-2 py-1.5 text-right">
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={nota || ''}
+                              placeholder="0"
+                              onChange={(e) => {
+                                const val = parseFloat(e.target.value) || 0;
+                                updateDraft((p) => ({
+                                  ...p,
+                                  cuts: p.cuts.map((x) => {
+                                    if (x.id !== c.id) return x;
+                                    const cj = x.cajaQty !== undefined ? Number(x.cajaQty) || 0 : Number(x.soldQty) || 0;
+                                    return {
+                                      ...x,
+                                      cajaQty: cj,
+                                      notaQty: val,
+                                      soldQty: p.includeNotas ? cj + val : cj,
+                                    };
+                                  }),
+                                }));
+                              }}
+                              className={`w-20 rounded-lg border border-purple-200 bg-white px-2 py-1 text-right text-xs font-bold tabular-nums outline-none focus:border-purple-600 dark:border-purple-500/30 dark:bg-slate-800 ${
+                                !draft.includeNotas ? 'opacity-45' : ''
+                              }`}
+                            />
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-extrabold tabular-nums text-slate-900 dark:text-slate-100">
+                            {effTotal.toFixed(3)}
+                          </td>
+                          <td className="px-2 py-1.5 text-right">
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={c.price || ''}
+                              placeholder="0"
+                              onChange={(e) =>
+                                updateDraft((p) => ({
+                                  ...p,
+                                  cuts: p.cuts.map((x) =>
+                                    x.id === c.id
+                                      ? { ...x, price: parseFloat(e.target.value) || 0 }
+                                      : x
+                                  ),
+                                }))
+                              }
+                              className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold tabular-nums outline-none focus:border-emerald-600 dark:border-white/10 dark:bg-slate-800"
+                            />
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-extrabold tabular-nums">
+                            {fmtUsd(effTotal * c.price)}
+                          </td>
+                          <td className="px-1 py-1.5 text-center">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateDraft((p) => ({
+                                  ...p,
+                                  cuts: p.cuts.filter((x) => x.id !== c.id),
+                                }))
+                              }
+                              className="rounded p-1 text-slate-400 hover:text-rose-600"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -930,8 +993,20 @@ export const MeatReconciliationView: React.FC<MeatReconciliationViewProps> = ({
 
             <div className="space-y-1.5 rounded-xl bg-slate-50 p-3 text-xs dark:bg-slate-800/60">
               <div className="flex justify-between">
-                <span className="text-slate-500">Kilos Vendidos (canal)</span>
-                <span className="font-bold tabular-nums">{fmtKg(summary.soldCanalKg)}</span>
+                <span className="text-slate-500">Vendidos en Caja</span>
+                <span className="font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
+                  {fmtKg(summary.soldCajaCanalKg)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Vendidos en Notas Ent.</span>
+                <span className="font-bold tabular-nums text-purple-700 dark:text-purple-300">
+                  {fmtKg(summary.soldNotaCanalKg)}
+                </span>
+              </div>
+              <div className="flex justify-between border-t border-slate-200/70 pt-1">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">Total Vendidos (canal)</span>
+                <span className="font-extrabold tabular-nums">{fmtKg(summary.soldCanalKg)}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">+ Inv. Final en Cava</span>
@@ -974,8 +1049,20 @@ export const MeatReconciliationView: React.FC<MeatReconciliationViewProps> = ({
                 <span className="font-bold tabular-nums">{fmtUsd(summary.totalInversionUsd)}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Total Ventas Cobradas</span>
-                <span className="font-bold tabular-nums text-emerald-700">
+                <span className="text-slate-500">Ventas en Caja ($)</span>
+                <span className="font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
+                  {fmtUsd(summary.soldCajaUsd)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Ventas en Notas ($)</span>
+                <span className="font-bold tabular-nums text-purple-700 dark:text-purple-300">
+                  {fmtUsd(summary.soldNotaUsd)}
+                </span>
+              </div>
+              <div className="flex justify-between border-t border-slate-200/70 pt-1">
+                <span className="font-semibold text-slate-600 dark:text-slate-300">Total Ventas ($)</span>
+                <span className="font-extrabold tabular-nums text-emerald-700">
                   {fmtUsd(summary.totalSalesUsd)}
                 </span>
               </div>

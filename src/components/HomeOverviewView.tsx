@@ -22,7 +22,7 @@ import type {
   UserPermissions,
 } from '../types';
 import { computeMeatSummary } from '../utils/meatExport';
-import { formatCost, formatDateDisplay, formatQuantity, getTodayISO } from '../utils/storage';
+import { formatBs, formatCost, formatDateDisplay, formatQuantity, getTodayISO } from '../utils/storage';
 
 interface HomeOverviewViewProps {
   userName: string;
@@ -74,14 +74,23 @@ export const HomeOverviewView: React.FC<HomeOverviewViewProps> = ({
     return { rec, merma };
   }, [movements, today]);
 
-  const cashTotal = useMemo(
-    () =>
-      cashMovements.reduce(
-        (sum, mv) => sum + (mv.type === 'add' ? mv.amount : -mv.amount),
-        0
-      ),
-    [cashMovements]
-  );
+  const cashSplit = useMemo(() => {
+    let juridico = 0;
+    let personal = 0;
+    for (const mv of cashMovements) {
+      const sign = mv.type === 'add' ? 1 : -1;
+      const hasSplit = mv.juridicoAmount !== undefined || mv.personalAmount !== undefined;
+      const jur = hasSplit ? Number(mv.juridicoAmount) || 0 : 0;
+      const per = hasSplit ? Number(mv.personalAmount) || 0 : Number(mv.amount) || 0;
+      juridico += sign * jur;
+      personal += sign * per;
+    }
+    return {
+      juridico,
+      personal,
+      total: juridico + personal,
+    };
+  }, [cashMovements]);
 
   const latestMeat = useMemo(() => {
     const first = meatReconciliations[0];
@@ -206,11 +215,14 @@ export const HomeOverviewView: React.FC<HomeOverviewViewProps> = ({
             onClick={() => onNavigate('efectivo')}
             className="glass-card rounded-2xl p-4 text-left transition hover:border-emerald-400"
           >
-            <p className="text-xs font-semibold text-slate-500">Efectivo en Mercados</p>
+            <p className="text-xs font-semibold text-slate-500">Efectivo en Mercados (Bs.)</p>
             <p className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900 dark:text-slate-100">
-              {formatCost(cashTotal)}
+              {formatBs(cashSplit.total)}
             </p>
-            <p className="mt-1 text-[11px] text-slate-400">
+            <p className="mt-1 text-[11px] text-slate-500">
+              Jur: {formatBs(cashSplit.juridico)} · Per: {formatBs(cashSplit.personal)}
+            </p>
+            <p className="mt-0.5 text-[10px] text-slate-400">
               {cashMarkets.length} mercado{cashMarkets.length === 1 ? '' : 's'} registrado{cashMarkets.length === 1 ? '' : 's'}
             </p>
           </button>

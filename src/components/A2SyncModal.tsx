@@ -20,6 +20,7 @@ import type {
 } from '../types';
 import { formatCost, formatDateDisplay, getLatestCost, getTodayISO, normalizeText } from '../utils/storage';
 import { apiGetA2Verduras } from '../utils/lanClient';
+import { useScrollLock } from '../utils/useScrollLock';
 
 interface A2SyncModalProps {
   isOpen: boolean;
@@ -211,6 +212,8 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
         });
     }
   }, [isOpen, lanBaseUrl, a2Meta]);
+
+  useScrollLock(isOpen);
 
   if (!isOpen) return null;
 

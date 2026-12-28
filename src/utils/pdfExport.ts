@@ -50,7 +50,7 @@ export async function exportHistoryToPdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.text(
-    `Control Verduras  |  Rango: ${formatDateDisplay(startDate)} al ${formatDateDisplay(endDate)}`,
+    `MINI SISTEMA · Control Verduras  |  Rango: ${formatDateDisplay(startDate)} al ${formatDateDisplay(endDate)}`,
     14,
     18
   );

@@ -19,6 +19,7 @@ const MEAT_RECS_KEY = 'control_verduras_meat_recs_v1';
 const MEAT_CUTS_KEY = 'control_verduras_meat_cuts_v1';
 const CASH_MARKETS_KEY = 'control_verduras_cash_markets_v1';
 const CASH_MOVEMENTS_KEY = 'control_verduras_cash_movements_v1';
+const EXCHANGE_RATES_KEY = 'mini_sistema_exchange_rates_v1';
 
 export function getTodayISO(): string {
   const now = new Date();
@@ -63,7 +64,19 @@ export function formatQuantity(value: number): string {
 }
 
 export function formatCost(value: number): string {
-  return `$${value.toFixed(2)}`;
+  const safe = Number.isFinite(value) ? value : 0;
+  return `$${safe.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function formatBs(value: number): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  return `Bs. ${safe.toLocaleString('es-VE', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 export function generateId(): string {
@@ -234,6 +247,25 @@ export function loadCashMovements(): CashMovement[] {
 export function saveCashMovements(movements: CashMovement[]): void {
   try {
     localStorage.setItem(CASH_MOVEMENTS_KEY, JSON.stringify(movements));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadExchangeRates(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(EXCHANGE_RATES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveExchangeRates(rates: Record<string, number>): void {
+  try {
+    localStorage.setItem(EXCHANGE_RATES_KEY, JSON.stringify(rates));
   } catch {
     // ignore
   }

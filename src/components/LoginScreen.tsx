@@ -52,7 +52,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <Leaf className="h-7 w-7" />
           </div>
           <h1 className="mt-3 text-xl font-extrabold text-slate-900 dark:text-slate-100">
-            Control Verduras
+            MINI SISTEMA
           </h1>
           <p className="mt-1 flex items-center gap-1 text-xs font-medium text-slate-500">
             <Lock className="h-3.5 w-3.5 text-emerald-600" />

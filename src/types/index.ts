@@ -81,6 +81,7 @@ export interface SalesHistoryMeta {
 export interface SalesClientSummary {
   name: string;
   rif: string;
+  entityType: 'empresa' | 'cliente';
   count: number;
   facturasCount: number;
   notasCount: number;
@@ -96,6 +97,8 @@ export interface SalesDocSummary {
   itemsCount: number;
   totalQty: number;
   totalUsd: number;
+  totalBs: number;
+  exchangeRate: number;
 }
 
 export interface SalesDocsTotals {
@@ -104,6 +107,7 @@ export interface SalesDocsTotals {
   notasCount: number;
   totalQty: number;
   totalUsd: number;
+  totalBs: number;
 }
 
 export interface SalesDocsResponse {
@@ -122,10 +126,20 @@ export interface SalesDocLineDetail {
   qty: number;
   unitPrice: number;
   subtotal: number;
+  unitPriceBs: number;
+  subtotalBs: number;
+  unitPriceUsd: number;
+  subtotalUsd: number;
 }
 
 export interface SalesDocDetail extends SalesDocSummary {
   lines: SalesDocLineDetail[];
+}
+
+export interface ExchangeRatesPayload {
+  manual: Record<string, number>;
+  auto: Record<string, number>;
+  effective: Record<string, number>;
 }
 
 export interface CashMarket {
@@ -139,6 +153,8 @@ export interface CashMovement {
   marketId: string;
   type: 'add' | 'sub';
   amount: number;
+  juridicoAmount?: number;
+  personalAmount?: number;
   reason: string;
   createdBy?: string;
   createdAt: string;
@@ -155,6 +171,7 @@ export interface SalesSummaryItem {
   notaQty: number;
   totalQty: number;
   estimatedUsd: number;
+  estimatedBs: number;
 }
 
 export interface SalesSummaryTotals {
@@ -163,6 +180,7 @@ export interface SalesSummaryTotals {
   notaQty: number;
   totalQty: number;
   estimatedUsd: number;
+  estimatedBs: number;
 }
 
 export interface SalesSummaryResponse {
@@ -240,6 +258,8 @@ export interface MeatCutLine {
   dataCode?: string;
   countKg: boolean;
   unitLabel: 'Kg' | 'Und' | 'Par';
+  cajaQty?: number;
+  notaQty?: number;
   soldQty: number;
   price: number;
   finalCavaQty: number;
@@ -382,6 +402,7 @@ export interface LanAppState {
   meatCutsCatalog?: MeatCutTemplate[];
   cashMarkets?: CashMarket[];
   cashMovements?: CashMovement[];
+  exchangeRates?: Record<string, number>;
   security?: SecuritySettings;
   updatedAt?: string;
 }

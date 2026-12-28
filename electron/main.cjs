@@ -14,6 +14,30 @@ let forceQuit = false;
 let isShuttingDown = false;
 let isInstallingUpdate = false;
 
+// Preservar los datos existentes al renombrar la app de "Control Verduras" a "MINI SISTEMA"
+try {
+  const appDataDir = app.getPath('appData');
+  const currentUserData = app.getPath('userData');
+  const hasDataInDir = (dir) =>
+    fs.existsSync(path.join(dir, 'mercado-data.json')) ||
+    fs.existsSync(path.join(dir, 'lan-config.json'));
+
+  if (!hasDataInDir(currentUserData)) {
+    const legacyCandidates = [
+      path.join(appDataDir, 'Control Verduras'),
+      path.join(appDataDir, 'mercado-verduras'),
+    ];
+    for (const candidate of legacyCandidates) {
+      if (hasDataInDir(candidate)) {
+        app.setPath('userData', candidate);
+        break;
+      }
+    }
+  }
+} catch {
+  // continuar con la ruta por defecto
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -181,14 +205,14 @@ function syncTray(config) {
   if (!tray) {
     const icon = createTrayImage();
     tray = new Tray(icon);
-    tray.setToolTip('Control Verduras — Servidor LAN activo');
+    tray.setToolTip('MINI SISTEMA — Servidor LAN activo');
     tray.on('click', () => showMainWindow());
     tray.on('double-click', () => showMainWindow());
   }
 
   const contextMenu = Menu.buildFromTemplate([
     {
-      label: 'Abrir Control Verduras',
+      label: 'Abrir MINI SISTEMA',
       click: () => showMainWindow(),
     },
     {
@@ -295,7 +319,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 620,
     autoHideMenuBar: true,
-    title: 'Control Verduras',
+    title: 'MINI SISTEMA',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,

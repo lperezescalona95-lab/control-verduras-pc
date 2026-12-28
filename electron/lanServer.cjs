@@ -141,6 +141,23 @@ function normalizeText(str) {
     .trim();
 }
 
+const EMPRESA_KEYWORDS_RE =
+  /\b(c\.?\s*a\.?|s\.?\s*a\.?|s\.?\s*r\.?\s*l\.?|f\.?\s*p\.?|inversiones|distribuidora|comercial|comercializadora|supermercado|automercado|mercado|abasto|bodegon|frigorifico|carniceria|charcuteria|corporacion|grupo|empresa|industrias|alimentos|importadora|exportadora|mayorista|restaurante|restaurant|hotel|panaderia|farmacia|clinica|ferreteria|agropecuaria|cooperativa|fundacion|alcaldia|instituto|sucursal|tienda|deposito)\b/i;
+
+function classifyClientEntity(name, rif, notasCount = 0) {
+  const cleanRif = String(rif || '').trim().toUpperCase();
+  if (/^[JGC]/.test(cleanRif)) return 'empresa';
+  if (notasCount > 0) return 'empresa';
+  const normName = normalizeText(name || '');
+  if (normName && EMPRESA_KEYWORDS_RE.test(normName)) return 'empresa';
+  return 'cliente';
+}
+
+function round2(n) {
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
 function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' }) {
   fs.mkdirSync(dataDir, { recursive: true });
   const dataFile = path.join(dataDir, 'mercado-data.json');
@@ -163,6 +180,7 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     meatCutsCatalog: [],
     cashMarkets: [],
     cashMovements: [],
+    exchangeRates: {},
     security: {
       enabled: true,
       masterMigratedV109: true,
@@ -218,6 +236,10 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         meatCutsCatalog: Array.isArray(parsed.meatCutsCatalog) ? parsed.meatCutsCatalog : [],
         cashMarkets: Array.isArray(parsed.cashMarkets) ? parsed.cashMarkets : [],
         cashMovements: Array.isArray(parsed.cashMovements) ? parsed.cashMovements : [],
+        exchangeRates:
+          parsed.exchangeRates && typeof parsed.exchangeRates === 'object' && !Array.isArray(parsed.exchangeRates)
+            ? parsed.exchangeRates
+            : {},
         security: {
           enabled: enabledFlag,
           masterMigratedV109: migratedFlag,
@@ -360,6 +382,7 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
   // Historial diario de ventas (Caja + Notas de entrega) separado y sin duplicados
   let salesData = {
     byDay: {},
+    ratesByDay: {},
     meta: null,
   };
 
@@ -369,6 +392,10 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       if (parsedSales && parsedSales.byDay && typeof parsedSales.byDay === 'object') {
         salesData = {
           byDay: parsedSales.byDay,
+          ratesByDay:
+            parsedSales.ratesByDay && typeof parsedSales.ratesByDay === 'object' && !Array.isArray(parsedSales.ratesByDay)
+              ? parsedSales.ratesByDay
+              : {},
           meta: parsedSales.meta || null,
         };
       }
@@ -380,6 +407,54 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
   function saveSalesToDisk() {
     fs.writeFileSync(salesTempFile, JSON.stringify(salesData), 'utf8');
     fs.renameSync(salesTempFile, salesFile);
+  }
+
+  function getMergedRatesMap() {
+    const merged = Object.create(null);
+    const autoKeys = Object.keys(salesData.ratesByDay || {});
+    for (let i = 0; i < autoKeys.length; i += 1) {
+      const k = autoKeys[i];
+      const v = Number(salesData.ratesByDay[k]);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(k) && Number.isFinite(v) && v > 0) {
+        merged[k] = round2(v);
+      }
+    }
+    const manualKeys = Object.keys(state.exchangeRates || {});
+    for (let i = 0; i < manualKeys.length; i += 1) {
+      const k = manualKeys[i];
+      const v = Number(state.exchangeRates[k]);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(k) && Number.isFinite(v) && v > 0) {
+        merged[k] = round2(v);
+      }
+    }
+    return merged;
+  }
+
+  function resolveRateForDate(dateStr, docRate = 0) {
+    const manual = state.exchangeRates && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+      ? Number(state.exchangeRates[dateStr])
+      : 0;
+    if (Number.isFinite(manual) && manual > 0) return round2(manual);
+
+    const dRate = Number(docRate);
+    if (Number.isFinite(dRate) && dRate > 1) return round2(dRate);
+
+    const auto = salesData.ratesByDay && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+      ? Number(salesData.ratesByDay[dateStr])
+      : 0;
+    if (Number.isFinite(auto) && auto > 1) return round2(auto);
+
+    const merged = getMergedRatesMap();
+    const keys = Object.keys(merged).sort();
+    if (keys.length === 0) return 0;
+
+    let bestPrior = '';
+    for (let i = 0; i < keys.length; i += 1) {
+      if (keys[i] <= dateStr) bestPrior = keys[i];
+      else break;
+    }
+    if (bestPrior) return merged[bestPrior];
+    return merged[keys[0]] || 0;
   }
 
   function mergeSalesByDay(incomingSales) {
@@ -395,6 +470,18 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
       salesData.byDay[dateKey] = incomingSales.byDay[dateKey];
       coveredDates.add(dateKey);
+    }
+
+    if (incomingSales.ratesByDay && typeof incomingSales.ratesByDay === 'object') {
+      if (!salesData.ratesByDay) salesData.ratesByDay = {};
+      const rDates = Object.keys(incomingSales.ratesByDay);
+      for (let i = 0; i < rDates.length; i += 1) {
+        const dt = rDates[i];
+        const val = Number(incomingSales.ratesByDay[dt]);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dt) && Number.isFinite(val) && val > 1) {
+          salesData.ratesByDay[dt] = round2(val);
+        }
+      }
     }
 
     if (Array.isArray(incomingSales.docs)) {
@@ -422,43 +509,83 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     return a2ByCode.get(code) || historicalProducts[code] || null;
   }
 
+  function getEntityTypesMap() {
+    const notasCountByClient = new Map();
+    const rifByClient = new Map();
+    const nameByClient = new Map();
+    for (const doc of salesDocsMap.values()) {
+      const name = String(doc.clientName || 'CONSUMIDOR FINAL').trim();
+      const key = normalizeText(name);
+      if (!nameByClient.has(key)) nameByClient.set(key, name);
+      if (!rifByClient.get(key) && doc.clientRif) rifByClient.set(key, doc.clientRif);
+      if (doc.channel === 'nota') {
+        notasCountByClient.set(key, (notasCountByClient.get(key) || 0) + 1);
+      }
+    }
+    const entityMap = new Map();
+    for (const [key, name] of nameByClient.entries()) {
+      entityMap.set(
+        key,
+        classifyClientEntity(name, rifByClient.get(key) || '', notasCountByClient.get(key) || 0)
+      );
+    }
+    return entityMap;
+  }
+
   function aggregateSalesRange({
     startDate,
     endDate,
     channel = 'all',
     category = 'all',
     client = 'all',
+    entityType = 'all',
     q = '',
   }) {
     const minD = typeof startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate : '';
     const maxD = typeof endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? endDate : '';
     const filterCat = category && category !== 'all';
     const filterClient = client && client !== 'all' ? normalizeText(client) : '';
+    const filterEntity = entityType === 'empresa' || entityType === 'cliente' ? entityType : '';
     const normQ = normalizeText(q || '');
     const tokens = normQ ? normQ.split(/\s+/).filter(Boolean) : [];
 
     const byCode = new Map();
+    const useDocsSource = (filterClient || filterEntity) && salesDocsMap.size > 0;
 
-    if (filterClient && salesDocsMap.size > 0) {
+    if (useDocsSource) {
+      const entityMap = filterEntity ? getEntityTypesMap() : null;
       for (const doc of salesDocsMap.values()) {
         if (minD && doc.date < minD) continue;
         if (maxD && doc.date > maxD) continue;
         if (channel === 'caja' && doc.channel !== 'caja') continue;
         if (channel === 'nota' && doc.channel !== 'nota') continue;
-        if (normalizeText(doc.clientName) !== filterClient) continue;
+        const normClient = normalizeText(doc.clientName);
+        if (filterClient && normClient !== filterClient) continue;
+        if (entityMap && entityMap.get(normClient) !== filterEntity) continue;
 
+        const docRate = resolveRateForDate(doc.date, doc.exchangeRate);
         for (let i = 0; i < doc.lines.length; i += 1) {
           const line = doc.lines[i];
           const code = line[0];
           const qty = Number(line[1]) || 0;
+          const linePriceBs = Number(line[2]) || 0;
           if (!code || qty <= 0) continue;
           let acc = byCode.get(code);
           if (!acc) {
-            acc = { caja: 0, nota: 0 };
+            acc = { caja: 0, nota: 0, estBs: 0, hasDayRate: false };
             byCode.set(code, acc);
           }
           if (doc.channel === 'caja') acc.caja += qty;
           else acc.nota += qty;
+
+          if (linePriceBs > 0) {
+            acc.estBs += qty * linePriceBs;
+            acc.hasDayRate = true;
+          } else if (docRate > 0) {
+            const pUsd = Number(resolveProductInfo(code)?.salePrice || 0);
+            acc.estBs += qty * pUsd * docRate;
+            acc.hasDayRate = true;
+          }
         }
       }
     } else {
@@ -468,6 +595,7 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         if (minD && day < minD) continue;
         if (maxD && day > maxD) continue;
 
+        const dayRate = resolveRateForDate(day, 0);
         const dayMap = salesData.byDay[day];
         if (!dayMap) continue;
         const codes = Object.keys(dayMap);
@@ -477,13 +605,20 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
           if (!Array.isArray(pair)) continue;
           const caja = Number(pair[0]) || 0;
           const nota = Number(pair[1]) || 0;
+          const effQtyDay = (channel === 'nota' ? 0 : caja) + (channel === 'caja' ? 0 : nota);
+          if (effQtyDay <= 0) continue;
           let acc = byCode.get(code);
           if (!acc) {
-            acc = { caja: 0, nota: 0 };
+            acc = { caja: 0, nota: 0, estBs: 0, hasDayRate: false };
             byCode.set(code, acc);
           }
           acc.caja += caja;
           acc.nota += nota;
+          if (dayRate > 0) {
+            const pUsd = Number(resolveProductInfo(code)?.salePrice || 0);
+            acc.estBs += effQtyDay * pUsd * dayRate;
+            acc.hasDayRate = true;
+          }
         }
       }
     }
@@ -493,6 +628,7 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     let totalNota = 0;
     let totalQtySum = 0;
     let totalEstUsd = 0;
+    let totalEstBs = 0;
 
     for (const [code, acc] of byCode.entries()) {
       const effCaja = channel === 'nota' ? 0 : Math.round(acc.caja * 1000) / 1000;
@@ -520,11 +656,13 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         if (!matched) continue;
       }
 
-      const estimatedUsd = Math.round(effTotal * salePrice * 100) / 100;
+      const estimatedUsd = round2(effTotal * salePrice);
+      const estimatedBs = acc.hasDayRate ? round2(acc.estBs) : 0;
       totalCaja += effCaja;
       totalNota += effNota;
       totalQtySum += effTotal;
       totalEstUsd += estimatedUsd;
+      totalEstBs += estimatedBs;
 
       rows.push({
         code,
@@ -537,6 +675,7 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         notaQty: effNota,
         totalQty: effTotal,
         estimatedUsd,
+        estimatedBs,
       });
     }
 
@@ -549,7 +688,8 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         cajaQty: Math.round(totalCaja * 1000) / 1000,
         notaQty: Math.round(totalNota * 1000) / 1000,
         totalQty: Math.round(totalQtySum * 1000) / 1000,
-        estimatedUsd: Math.round(totalEstUsd * 100) / 100,
+        estimatedUsd: round2(totalEstUsd),
+        estimatedBs: round2(totalEstBs),
       },
     };
   }
@@ -1215,6 +1355,49 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     return res.json({ state: sanitizeStateForClient(), updatedCount });
   });
 
+  // Endpoints de Tasas de Cambio (Bs por 1 $) por fecha
+  app.get('/api/exchange-rates', (_req, res) => {
+    res.json({
+      manual: state.exchangeRates || {},
+      auto: salesData.ratesByDay || {},
+      effective: getMergedRatesMap(),
+    });
+  });
+
+  app.put('/api/exchange-rates', (req, res) => {
+    const { date, rate } = req.body || {};
+    const dt = String(date || '').trim();
+    const num = Number(rate);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dt) || !Number.isFinite(num) || num <= 0) {
+      return res.status(400).json({ error: 'Fecha o tasa inválida.' });
+    }
+    if (!state.exchangeRates) state.exchangeRates = {};
+    state.exchangeRates[dt] = round2(num);
+    saveState();
+    broadcastState();
+    broadcast({ type: 'sales-updated', meta: salesData.meta });
+    return res.json({
+      manual: state.exchangeRates,
+      auto: salesData.ratesByDay || {},
+      effective: getMergedRatesMap(),
+    });
+  });
+
+  app.delete('/api/exchange-rates/:date', (req, res) => {
+    const dt = String(req.params.date || '').trim();
+    if (state.exchangeRates && dt in state.exchangeRates) {
+      delete state.exchangeRates[dt];
+      saveState();
+      broadcastState();
+      broadcast({ type: 'sales-updated', meta: salesData.meta });
+    }
+    return res.json({
+      manual: state.exchangeRates || {},
+      auto: salesData.ratesByDay || {},
+      effective: getMergedRatesMap(),
+    });
+  });
+
   // Endpoints de Registro de Ventas diario sin duplicados (paginado estricto max 50)
   app.get('/api/sales/meta', (_req, res) => {
     res.json(salesData.meta || null);
@@ -1228,12 +1411,21 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       : 'all';
     const category = String(req.query.category || 'all').trim();
     const client = String(req.query.client || 'all').trim();
+    const entityType = String(req.query.entityType || 'all').trim();
     const q = String(req.query.q || '').trim();
     const rawLimit = Number.parseInt(String(req.query.limit || '50'), 10);
     const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, rawLimit)) : 50;
     const rawPage = Number.parseInt(String(req.query.page || '1'), 10);
 
-    const { rows, totals } = aggregateSalesRange({ startDate, endDate, channel, category, client, q });
+    const { rows, totals } = aggregateSalesRange({
+      startDate,
+      endDate,
+      channel,
+      category,
+      client,
+      entityType,
+      q,
+    });
     const total = rows.length;
     const totalPages = Math.max(1, Math.ceil(total / limit));
     const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.min(rawPage, totalPages) : 1;
@@ -1257,9 +1449,18 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       : 'all';
     const category = String(req.query.category || 'all').trim();
     const client = String(req.query.client || 'all').trim();
+    const entityType = String(req.query.entityType || 'all').trim();
     const q = String(req.query.q || '').trim();
 
-    const { rows, totals } = aggregateSalesRange({ startDate, endDate, channel, category, client, q });
+    const { rows, totals } = aggregateSalesRange({
+      startDate,
+      endDate,
+      channel,
+      category,
+      client,
+      entityType,
+      q,
+    });
     return res.json({
       items: rows.slice(0, 5000),
       totals,
@@ -1276,6 +1477,7 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         entry = {
           name,
           rif: doc.clientRif || '',
+          entityType: 'cliente',
           count: 0,
           facturasCount: 0,
           notasCount: 0,
@@ -1288,8 +1490,12 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       if (!entry.rif && doc.clientRif) entry.rif = doc.clientRif;
     }
     const list = Array.from(map.values())
+      .map((entry) => ({
+        ...entry,
+        entityType: classifyClientEntity(entry.name, entry.rif, entry.notasCount),
+      }))
       .sort((a, b) => b.count - a.count)
-      .slice(0, 500);
+      .slice(0, 2000);
     return res.json(list);
   });
 
@@ -1301,6 +1507,9 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       : 'all';
     const client = String(req.query.client || 'all').trim();
     const filterClient = client && client !== 'all' ? normalizeText(client) : '';
+    const entityType = String(req.query.entityType || 'all').trim();
+    const filterEntity = entityType === 'empresa' || entityType === 'cliente' ? entityType : '';
+    const entityMap = filterEntity ? getEntityTypesMap() : null;
     const normQ = normalizeText(req.query.q || '');
     const tokens = normQ ? normQ.split(/\s+/).filter(Boolean) : [];
     const rawLimit = Number.parseInt(String(req.query.limit || '50'), 10);
@@ -1312,12 +1521,15 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     let notasCount = 0;
     let totalQtyAll = 0;
     let totalUsdAll = 0;
+    let totalBsAll = 0;
 
     for (const doc of salesDocsMap.values()) {
       if (startDate && doc.date < startDate) continue;
       if (endDate && doc.date > endDate) continue;
       if (channel !== 'all' && doc.channel !== channel) continue;
-      if (filterClient && normalizeText(doc.clientName) !== filterClient) continue;
+      const normClient = normalizeText(doc.clientName);
+      if (filterClient && normClient !== filterClient) continue;
+      if (entityMap && entityMap.get(normClient) !== filterEntity) continue;
 
       if (tokens.length > 0) {
         let hay = `${doc.docNumber || ''} ${doc.clientName || ''} ${doc.clientRif || ''}`;
@@ -1337,22 +1549,29 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         if (!ok) continue;
       }
 
+      const rate = resolveRateForDate(doc.date, doc.exchangeRate);
       let docQty = 0;
-      let docUsd = 0;
+      let docBsCalc = 0;
+      let docUsdFallback = 0;
       for (let i = 0; i < doc.lines.length; i += 1) {
-        const [code, qty, unitPrice] = doc.lines[i];
+        const [code, qty, unitPriceRaw] = doc.lines[i];
         const qNum = Number(qty) || 0;
-        const pNum = Number(unitPrice) > 0 ? Number(unitPrice) : Number(resolveProductInfo(code)?.salePrice || 0);
+        const pBs = Number(unitPriceRaw) > 0 ? Number(unitPriceRaw) : 0;
+        const pUsdCat = Number(resolveProductInfo(code)?.salePrice || 0);
         docQty += qNum;
-        docUsd += qNum * pNum;
+        docBsCalc += qNum * pBs;
+        docUsdFallback += qNum * pUsdCat;
       }
-      const finalUsd = doc.totalNeto > 0 ? doc.totalNeto : Math.round(docUsd * 100) / 100;
+
+      const finalBs = round2(doc.totalNeto > 0 ? doc.totalNeto : docBsCalc);
+      const finalUsd = rate > 0 && finalBs > 0 ? round2(finalBs / rate) : round2(docUsdFallback);
       const finalQty = Math.round(docQty * 1000) / 1000;
 
       if (doc.channel === 'caja') facturasCount += 1;
       else notasCount += 1;
       totalQtyAll += finalQty;
       totalUsdAll += finalUsd;
+      totalBsAll += finalBs;
 
       matched.push({
         key: doc.key,
@@ -1364,7 +1583,9 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         clientRif: doc.clientRif || '',
         itemsCount: doc.lines.length,
         totalQty: finalQty,
-        totalUsd: Math.round(finalUsd * 100) / 100,
+        totalUsd: finalUsd,
+        totalBs: finalBs,
+        exchangeRate: rate,
       });
     }
 
@@ -1389,7 +1610,8 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         facturasCount,
         notasCount,
         totalQty: Math.round(totalQtyAll * 1000) / 1000,
-        totalUsd: Math.round(totalUsdAll * 100) / 100,
+        totalUsd: round2(totalUsdAll),
+        totalBs: round2(totalBsAll),
       },
     });
   });
@@ -1399,24 +1621,36 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     if (!doc) {
       return res.status(404).json({ error: 'Documento no encontrado.' });
     }
+    const rate = resolveRateForDate(doc.date, doc.exchangeRate);
     let totalQty = 0;
+    let totalBsCalc = 0;
     let totalUsdCalc = 0;
-    const lines = doc.lines.map(([code, qty, unitPrice]) => {
+    const lines = doc.lines.map(([code, qty, unitPriceRaw]) => {
       const prod = resolveProductInfo(code);
       const qNum = Number(qty) || 0;
-      const pNum = Number(unitPrice) > 0 ? Number(unitPrice) : Number(prod?.salePrice || 0);
-      const subtotal = Math.round(qNum * pNum * 100) / 100;
+      const pUsdCat = Number(prod?.salePrice || 0);
+      const unitPriceBs = Number(unitPriceRaw) > 0 ? round2(Number(unitPriceRaw)) : rate > 0 ? round2(pUsdCat * rate) : 0;
+      const subtotalBs = round2(qNum * unitPriceBs);
+      const unitPriceUsd = rate > 0 && unitPriceBs > 0 ? round2(unitPriceBs / rate) : round2(pUsdCat);
+      const subtotalUsd = round2(qNum * unitPriceUsd);
       totalQty += qNum;
-      totalUsdCalc += subtotal;
+      totalBsCalc += subtotalBs;
+      totalUsdCalc += subtotalUsd;
       return {
         code,
         name: prod?.name || `Producto ${code}`,
         categoryName: prod?.categoryName || 'SIN CATEGORIA',
         qty: qNum,
-        unitPrice: pNum,
-        subtotal,
+        unitPrice: unitPriceUsd,
+        subtotal: subtotalUsd,
+        unitPriceBs,
+        subtotalBs,
+        unitPriceUsd,
+        subtotalUsd,
       };
     });
+    const totalBs = round2(doc.totalNeto > 0 ? doc.totalNeto : totalBsCalc);
+    const totalUsd = rate > 0 && totalBs > 0 ? round2(totalBs / rate) : round2(totalUsdCalc);
     return res.json({
       key: doc.key,
       channel: doc.channel,
@@ -1426,7 +1660,9 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       clientRif: doc.clientRif || '',
       itemsCount: lines.length,
       totalQty: Math.round(totalQty * 1000) / 1000,
-      totalUsd: doc.totalNeto > 0 ? doc.totalNeto : Math.round(totalUsdCalc * 100) / 100,
+      totalUsd,
+      totalBs,
+      exchangeRate: rate,
       lines,
     });
   });
@@ -1609,9 +1845,34 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
   });
 
   app.post('/api/cash/movements', (req, res) => {
-    const { id, marketId, type, amount, reason, createdBy, createdAt } = req.body || {};
-    const amt = Number(amount);
-    if (!id || !marketId || !['add', 'sub'].includes(type) || !Number.isFinite(amt) || amt <= 0) {
+    const {
+      id,
+      marketId,
+      type,
+      amount,
+      juridicoAmount,
+      personalAmount,
+      reason,
+      createdBy,
+      createdAt,
+    } = req.body || {};
+
+    const hasSplit = juridicoAmount !== undefined || personalAmount !== undefined;
+    const jur = hasSplit ? Math.max(0, Number(juridicoAmount) || 0) : 0;
+    const per = hasSplit
+      ? Math.max(0, Number(personalAmount) || 0)
+      : Math.max(0, Number(amount) || 0);
+    const totalAmt = round2(hasSplit ? jur + per : Number(amount) || 0);
+
+    if (
+      !id ||
+      !marketId ||
+      !['add', 'sub'].includes(type) ||
+      !Number.isFinite(jur) ||
+      !Number.isFinite(per) ||
+      !Number.isFinite(totalAmt) ||
+      totalAmt <= 0
+    ) {
       return res.status(400).json({ error: 'Movimiento de efectivo inválido.' });
     }
     if (!state.cashMarkets.some((m) => m.id === marketId)) {
@@ -1623,7 +1884,9 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
           id,
           marketId,
           type,
-          amount: Math.round(amt * 100) / 100,
+          amount: totalAmt,
+          juridicoAmount: round2(jur),
+          personalAmount: round2(per),
           reason: String(reason || '').trim(),
           createdBy: typeof createdBy === 'string' && createdBy.trim() ? createdBy.trim() : undefined,
           createdAt: createdAt || new Date().toISOString(),

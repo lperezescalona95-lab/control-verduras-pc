@@ -7,6 +7,7 @@ import type {
   CashMovement,
   ConnectedLanUser,
   CostRecord,
+  ExchangeRatesPayload,
   LanAppState,
   LanConfig,
   MeatCutTemplate,
@@ -96,7 +97,7 @@ export async function testLanConnection(
     if (data?.ok && data?.app === 'control-verduras') {
       return { ok: true, hostName: data.hostName, version: data.version };
     }
-    return { ok: false, error: 'La dirección no corresponde a Control Verduras.' };
+    return { ok: false, error: 'La dirección no corresponde a MINI SISTEMA.' };
   } catch {
     return {
       ok: false,
@@ -320,6 +321,31 @@ export async function apiDeleteComparison(baseUrl: string, id: string): Promise<
   });
 }
 
+export async function apiGetExchangeRates(baseUrl: string): Promise<ExchangeRatesPayload> {
+  return requestJson<ExchangeRatesPayload>(`${baseUrl}/api/exchange-rates`);
+}
+
+export async function apiSaveExchangeRate(
+  baseUrl: string,
+  date: string,
+  rate: number
+): Promise<ExchangeRatesPayload> {
+  return requestJson<ExchangeRatesPayload>(`${baseUrl}/api/exchange-rates`, {
+    method: 'PUT',
+    body: JSON.stringify({ date, rate }),
+  });
+}
+
+export async function apiDeleteExchangeRate(
+  baseUrl: string,
+  date: string
+): Promise<ExchangeRatesPayload> {
+  return requestJson<ExchangeRatesPayload>(
+    `${baseUrl}/api/exchange-rates/${encodeURIComponent(date)}`,
+    { method: 'DELETE' }
+  );
+}
+
 // Registro de Ventas (sin duplicados, paginado max 50)
 export async function apiGetSalesMeta(baseUrl: string): Promise<SalesHistoryMeta | null> {
   return requestJson<SalesHistoryMeta | null>(`${baseUrl}/api/sales/meta`);
@@ -333,6 +359,7 @@ export async function apiGetSalesSummary(
     channel?: 'all' | 'caja' | 'nota';
     category?: string;
     client?: string;
+    entityType?: 'all' | 'empresa' | 'cliente';
     q?: string;
     page?: number;
     limit?: number;
@@ -345,6 +372,7 @@ export async function apiGetSalesSummary(
   if (params.channel && params.channel !== 'all') qs.set('channel', params.channel);
   if (params.category && params.category !== 'all') qs.set('category', params.category);
   if (params.client && params.client !== 'all') qs.set('client', params.client);
+  if (params.entityType && params.entityType !== 'all') qs.set('entityType', params.entityType);
   if (params.q) qs.set('q', params.q);
   qs.set('page', String(params.page || 1));
   qs.set('limit', String(Math.min(50, Math.max(1, params.limit || 50))));
@@ -361,6 +389,7 @@ export async function apiGetSalesExport(
     channel?: 'all' | 'caja' | 'nota';
     category?: string;
     client?: string;
+    entityType?: 'all' | 'empresa' | 'cliente';
     q?: string;
   }
 ): Promise<{ items: SalesSummaryItem[]; totals: SalesSummaryTotals }> {
@@ -370,6 +399,7 @@ export async function apiGetSalesExport(
   if (params.channel && params.channel !== 'all') qs.set('channel', params.channel);
   if (params.category && params.category !== 'all') qs.set('category', params.category);
   if (params.client && params.client !== 'all') qs.set('client', params.client);
+  if (params.entityType && params.entityType !== 'all') qs.set('entityType', params.entityType);
   if (params.q) qs.set('q', params.q);
   return requestJson<{ items: SalesSummaryItem[]; totals: SalesSummaryTotals }>(
     `${baseUrl}/api/sales/export?${qs.toString()}`
@@ -387,6 +417,7 @@ export async function apiGetSalesDocs(
     endDate?: string;
     channel?: 'all' | 'caja' | 'nota';
     client?: string;
+    entityType?: 'all' | 'empresa' | 'cliente';
     q?: string;
     page?: number;
     limit?: number;
@@ -398,6 +429,7 @@ export async function apiGetSalesDocs(
   if (params.endDate) qs.set('endDate', params.endDate);
   if (params.channel && params.channel !== 'all') qs.set('channel', params.channel);
   if (params.client && params.client !== 'all') qs.set('client', params.client);
+  if (params.entityType && params.entityType !== 'all') qs.set('entityType', params.entityType);
   if (params.q) qs.set('q', params.q);
   qs.set('page', String(params.page || 1));
   qs.set('limit', String(Math.min(50, Math.max(1, params.limit || 50))));
