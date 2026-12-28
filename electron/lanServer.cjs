@@ -272,14 +272,34 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     saveProductHistoryToDisk();
   }
 
+  function shiftIsoDate(isoDate, deltaDays) {
+    if (typeof isoDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
+    const ms = Date.parse(`${isoDate}T00:00:00.000Z`);
+    if (!Number.isFinite(ms)) return isoDate;
+    return new Date(ms + deltaDays * 86_400_000).toISOString().slice(0, 10);
+  }
+
   // Historial de documentos (Facturas + Notas de Entrega con cliente destino)
   const salesDocsMap = new Map();
+  let migratedSalesDocsFromV1 = false;
   if (fs.existsSync(salesDocsFile)) {
     try {
       const parsedDocs = JSON.parse(fs.readFileSync(salesDocsFile, 'utf8'));
       if (Array.isArray(parsedDocs)) {
+        // Migracion unica desde v1.0.9 (array plano): corrige el desfase de +1 dia de SOperacionInv
         for (let i = 0; i < parsedDocs.length; i += 1) {
           const d = parsedDocs[i];
+          if (d && d.key) {
+            salesDocsMap.set(d.key, {
+              ...d,
+              date: shiftIsoDate(d.date, -1),
+            });
+          }
+        }
+        migratedSalesDocsFromV1 = true;
+      } else if (parsedDocs && parsedDocs.version === 2 && Array.isArray(parsedDocs.docs)) {
+        for (let i = 0; i < parsedDocs.docs.length; i += 1) {
+          const d = parsedDocs.docs[i];
           if (d && d.key) salesDocsMap.set(d.key, d);
         }
       }
@@ -289,13 +309,45 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
   }
 
   function saveSalesDocsToDisk() {
-    const arr = Array.from(salesDocsMap.values());
-    fs.writeFileSync(salesDocsTempFile, JSON.stringify(arr), 'utf8');
+    const payload = {
+      version: 2,
+      docs: Array.from(salesDocsMap.values()),
+    };
+    fs.writeFileSync(salesDocsTempFile, JSON.stringify(payload), 'utf8');
     fs.renameSync(salesDocsTempFile, salesDocsFile);
   }
 
-  function mergeSalesDocs(incomingDocs) {
-    if (!Array.isArray(incomingDocs) || incomingDocs.length === 0) return;
+  if (migratedSalesDocsFromV1) {
+    try {
+      saveSalesDocsToDisk();
+    } catch (err) {
+      console.error('Error migrating sales-docs.json to v2:', err);
+    }
+  }
+
+  function mergeSalesDocs(incomingDocs, coveredDates) {
+    if (!Array.isArray(incomingDocs)) return;
+    const datesToReplace = new Set();
+    if (coveredDates && typeof coveredDates[Symbol.iterator] === 'function') {
+      for (const dt of coveredDates) {
+        if (typeof dt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dt)) {
+          datesToReplace.add(dt);
+        }
+      }
+    }
+    for (let i = 0; i < incomingDocs.length; i += 1) {
+      const d = incomingDocs[i];
+      if (d && typeof d.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.date)) {
+        datesToReplace.add(d.date);
+      }
+    }
+    if (datesToReplace.size > 0) {
+      for (const [key, existing] of salesDocsMap.entries()) {
+        if (existing && datesToReplace.has(existing.date)) {
+          salesDocsMap.delete(key);
+        }
+      }
+    }
     for (let i = 0; i < incomingDocs.length; i += 1) {
       const d = incomingDocs[i];
       if (d && d.key && Array.isArray(d.lines) && d.lines.length > 0) {
@@ -337,14 +389,16 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
 
     // Regla anti-duplicados: cada fecha presente en el archivo nuevo REEMPLAZA ese dia completo
     const incomingDates = Object.keys(incomingSales.byDay);
+    const coveredDates = new Set();
     for (let i = 0; i < incomingDates.length; i += 1) {
       const dateKey = incomingDates[i];
       if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
       salesData.byDay[dateKey] = incomingSales.byDay[dateKey];
+      coveredDates.add(dateKey);
     }
 
-    if (Array.isArray(incomingSales.docs) && incomingSales.docs.length > 0) {
-      mergeSalesDocs(incomingSales.docs);
+    if (Array.isArray(incomingSales.docs)) {
+      mergeSalesDocs(incomingSales.docs, coveredDates);
     }
 
     const allDates = Object.keys(salesData.byDay).sort();

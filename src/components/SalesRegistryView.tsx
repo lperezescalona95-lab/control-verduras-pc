@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Calendar,
   ChevronLeft,
@@ -35,7 +35,7 @@ import {
   exportSalesToExcel,
   exportSalesToPdf,
 } from '../utils/salesExport';
-import { formatCost, formatDateDisplay, formatQuantity } from '../utils/storage';
+import { formatCost, formatDateDisplay, formatQuantity, getTodayISO } from '../utils/storage';
 
 interface SalesRegistryViewProps {
   lanBaseUrl: string | null;
@@ -50,10 +50,10 @@ interface SalesRegistryViewProps {
 const PAGE_SIZE = 50;
 
 function subtractDaysISO(isoDate: string, days: number): string {
-  const base = new Date(`${isoDate}T12:00:00`);
-  if (Number.isNaN(base.getTime())) return isoDate;
-  base.setDate(base.getDate() - days);
-  return base.toISOString().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
+  const ms = Date.parse(`${isoDate}T00:00:00.000Z`);
+  if (!Number.isFinite(ms)) return isoDate;
+  return new Date(ms - days * 86_400_000).toISOString().slice(0, 10);
 }
 
 export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
@@ -68,6 +68,7 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
   const [viewMode, setViewMode] = useState<'productos' | 'documentos'>('productos');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const lastMaxDateRef = useRef<string>('');
   const [channel, setChannel] = useState<'all' | 'caja' | 'nota'>('all');
   const [category, setCategory] = useState('all');
   const [selectedClient, setSelectedClient] = useState('all');
@@ -106,15 +107,22 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
 
   useEffect(() => {
     if (!salesMeta?.maxDate) return;
+    const prevMax = lastMaxDateRef.current;
+    lastMaxDateRef.current = salesMeta.maxDate;
+
     if (!endDate) {
-      const end = salesMeta.maxDate;
-      const startCand = subtractDaysISO(end, 6);
-      setEndDate(end);
-      setStartDate(
-        salesMeta.minDate && startCand < salesMeta.minDate ? salesMeta.minDate : startCand
-      );
+      setStartDate(salesMeta.maxDate);
+      setEndDate(salesMeta.maxDate);
+      return;
     }
-  }, [salesMeta?.maxDate, salesMeta?.minDate, endDate]);
+
+    if (prevMax && salesMeta.maxDate > prevMax && endDate === prevMax) {
+      setEndDate(salesMeta.maxDate);
+      if (startDate === prevMax) {
+        setStartDate(salesMeta.maxDate);
+      }
+    }
+  }, [salesMeta?.maxDate, startDate, endDate]);
 
   useEffect(() => {
     if (!lanBaseUrl || !salesMeta?.totalDays) return;
@@ -259,14 +267,31 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
     onNotify,
   ]);
 
-  const setQuickRange = (days: number | 'all') => {
+  const todayIso = getTodayISO();
+  const yesterdayIso = subtractDaysISO(todayIso, 1);
+
+  const setQuickRange = (range: 'today' | 'yesterday' | 7 | 30 | 'all') => {
+    if (range === 'today') {
+      const t = getTodayISO();
+      setStartDate(t);
+      setEndDate(t);
+      setPage(1);
+      return;
+    }
+    if (range === 'yesterday') {
+      const y = subtractDaysISO(getTodayISO(), 1);
+      setStartDate(y);
+      setEndDate(y);
+      setPage(1);
+      return;
+    }
     if (!salesMeta?.maxDate) return;
-    if (days === 'all') {
+    if (range === 'all') {
       setStartDate(salesMeta.minDate || '');
       setEndDate(salesMeta.maxDate || '');
     } else {
       const end = salesMeta.maxDate;
-      const startCand = subtractDaysISO(end, days - 1);
+      const startCand = subtractDaysISO(end, range - 1);
       setEndDate(end);
       setStartDate(
         salesMeta.minDate && startCand < salesMeta.minDate ? salesMeta.minDate : startCand
@@ -274,6 +299,45 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
     }
     setPage(1);
   };
+
+  const range7Start = salesMeta?.maxDate
+    ? (() => {
+        const cand = subtractDaysISO(salesMeta.maxDate, 6);
+        return salesMeta.minDate && cand < salesMeta.minDate ? salesMeta.minDate : cand;
+      })()
+    : '';
+  const range30Start = salesMeta?.maxDate
+    ? (() => {
+        const cand = subtractDaysISO(salesMeta.maxDate, 29);
+        return salesMeta.minDate && cand < salesMeta.minDate ? salesMeta.minDate : cand;
+      })()
+    : '';
+
+  const activeRangeBtn = (key: 'today' | 'yesterday' | 7 | 30 | 'all') => {
+    if (key === 'today') return startDate === todayIso && endDate === todayIso;
+    if (key === 'yesterday') return startDate === yesterdayIso && endDate === yesterdayIso;
+    if (!salesMeta?.maxDate) return false;
+    if (key === 'all') return startDate === (salesMeta.minDate || '') && endDate === salesMeta.maxDate;
+    if (key === 7) return startDate === range7Start && endDate === salesMeta.maxDate && range7Start !== salesMeta.maxDate;
+    if (key === 30) return startDate === range30Start && endDate === salesMeta.maxDate && range30Start !== range7Start;
+    return false;
+  };
+
+  const quickBtnClass = (active: boolean) =>
+    active
+      ? 'rounded-xl border border-sky-700 bg-sky-700 px-2.5 py-2 text-[11px] font-bold text-white shadow-2xs transition'
+      : 'rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200';
+
+  const periodLabel =
+    startDate && endDate
+      ? startDate === endDate
+        ? formatDateDisplay(startDate)
+        : `${formatDateDisplay(startDate)} al ${formatDateDisplay(endDate)}`
+      : startDate
+        ? `Desde ${formatDateDisplay(startDate)}`
+        : endDate
+          ? `Hasta ${formatDateDisplay(endDate)}`
+          : 'Todo';
 
   const handleOpenDoc = async (docSummary: SalesDocSummary) => {
     if (!lanBaseUrl) return;
@@ -438,22 +502,36 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
           <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
+              onClick={() => setQuickRange('today')}
+              className={quickBtnClass(activeRangeBtn('today'))}
+            >
+              Hoy
+            </button>
+            <button
+              type="button"
+              onClick={() => setQuickRange('yesterday')}
+              className={quickBtnClass(activeRangeBtn('yesterday'))}
+            >
+              Ayer
+            </button>
+            <button
+              type="button"
               onClick={() => setQuickRange(7)}
-              className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+              className={quickBtnClass(activeRangeBtn(7))}
             >
               Últimos 7 días
             </button>
             <button
               type="button"
               onClick={() => setQuickRange(30)}
-              className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+              className={quickBtnClass(activeRangeBtn(30))}
             >
               Últimos 30 días
             </button>
             <button
               type="button"
               onClick={() => setQuickRange('all')}
-              className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+              className={quickBtnClass(activeRangeBtn('all'))}
             >
               Todo el historial
             </button>
@@ -621,10 +699,15 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
       {/* Main Table Card */}
       <div className="glass-card space-y-3 rounded-2xl p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-[11px] text-slate-500">
-            Mostrando <strong>{startIdx}</strong>–<strong>{endIdx}</strong> de{' '}
-            <strong>{totalRows.toLocaleString('es-VE')}</strong>{' '}
-            {viewMode === 'documentos' ? 'documentos' : 'productos'}
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+            <span>
+              Mostrando <strong>{startIdx}</strong>–<strong>{endIdx}</strong> de{' '}
+              <strong>{totalRows.toLocaleString('es-VE')}</strong>{' '}
+              {viewMode === 'documentos' ? 'documentos' : 'productos'}
+            </span>
+            <span className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[10px] font-bold text-sky-800 dark:border-sky-500/30 dark:bg-sky-950/40 dark:text-sky-300">
+              Período: {periodLabel}
+            </span>
           </div>
 
           {viewMode === 'productos' && (

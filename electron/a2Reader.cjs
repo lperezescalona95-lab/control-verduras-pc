@@ -51,6 +51,11 @@ function round2(n) {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
+// DBISAM / Delphi TTimeStamp epoch: 1970-01-01 = day 719163 (DateDelta 693594 + 25569)
+const DELPHI_UNIX_EPOCH_DAYS = 719163;
+const MS_PER_DAY = 86_400_000;
+const DELPHI_UNIX_EPOCH_MS = DELPHI_UNIX_EPOCH_DAYS * MS_PER_DAY; // 62135683200000
+
 function normalizeSearchText(str) {
   return String(str || '')
     .normalize('NFD')
@@ -286,12 +291,23 @@ function readSalesFromFolder(resolvedDir) {
 
         let dateIso = '';
         if (oFecha && ob[base + oFecha.offset] !== 0) {
-          const rawMs = ob.readDoubleLE(base + oFecha.offset + 1);
-          if (Number.isFinite(rawMs) && rawMs >= 60_000_000_000_000 && rawMs <= 70_000_000_000_000) {
-            try {
-              dateIso = new Date(rawMs - 62135596800000).toISOString().slice(0, 10);
-            } catch {
-              dateIso = '';
+          if (oFecha.size === 4) {
+            const dtVal = ob.readInt32LE(base + oFecha.offset + 1);
+            if (dtVal >= 700000 && dtVal <= 800000) {
+              try {
+                dateIso = new Date((dtVal - DELPHI_UNIX_EPOCH_DAYS) * MS_PER_DAY).toISOString().slice(0, 10);
+              } catch {
+                dateIso = '';
+              }
+            }
+          } else {
+            const rawMs = ob.readDoubleLE(base + oFecha.offset + 1);
+            if (Number.isFinite(rawMs) && rawMs >= 60_000_000_000_000 && rawMs <= 70_000_000_000_000) {
+              try {
+                dateIso = new Date(rawMs - DELPHI_UNIX_EPOCH_MS).toISOString().slice(0, 10);
+              } catch {
+                dateIso = '';
+              }
             }
           }
         }
@@ -389,7 +405,7 @@ function readSalesFromFolder(resolvedDir) {
 
     const dtVal = buf.readInt32LE(dp + 1);
     if (dtVal < 700000 || dtVal > 800000) continue;
-    const isoDate = new Date((dtVal - 719163) * 86400000).toISOString().slice(0, 10);
+    const isoDate = new Date((dtVal - DELPHI_UNIX_EPOCH_DAYS) * MS_PER_DAY).toISOString().slice(0, 10);
 
     const qty = buf.readDoubleLE(qp + 1);
     if (!Number.isFinite(qty) || qty <= 0) continue;
@@ -424,7 +440,8 @@ function readSalesFromFolder(resolvedDir) {
     if (opDocsMap.size > 0 && fOpAuto && buf[base + fOpAuto.offset] !== 0) {
       const opAuto = buf.readInt32LE(base + fOpAuto.offset + 1);
       const doc = opDocsMap.get(opAuto);
-      if (doc) {
+      const lineChannel = isCaja ? 'caja' : 'nota';
+      if (doc && doc.channel === lineChannel) {
         if (!doc.date) doc.date = isoDate;
         const unitPriceRaw =
           fPrice && buf[base + fPrice.offset] !== 0
