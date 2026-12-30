@@ -48,6 +48,8 @@ const PERMISSION_GROUPS: {
       { key: 'comparacion', label: 'Comparar Precios' },
       { key: 'carne', label: 'Cuadre de Carne' },
       { key: 'ventas', label: 'Registro de Ventas' },
+      { key: 'auditoriaVentas', label: 'Auditoría A2 y Duplicadas' },
+      { key: 'cuadreCaja', label: 'Cuadre de Cajas / Puntos' },
       { key: 'efectivo', label: 'Control de Efectivo' },
       { key: 'red', label: 'Red LAN' },
     ],
@@ -85,6 +87,8 @@ const DEFAULT_OP_PERMS: UserPermissions = {
   comparacion: true,
   carne: false,
   ventas: false,
+  auditoriaVentas: false,
+  cuadreCaja: false,
   efectivo: false,
   usuarios: false,
   red: true,
@@ -102,6 +106,8 @@ const ALL_ADMIN_PERMS: UserPermissions = {
   comparacion: true,
   carne: true,
   ventas: true,
+  auditoriaVentas: true,
+  cuadreCaja: true,
   efectivo: true,
   usuarios: true,
   red: true,
@@ -119,6 +125,8 @@ const ONLY_VERDURAS_PERMS: UserPermissions = {
   comparacion: false,
   carne: false,
   ventas: false,
+  auditoriaVentas: false,
+  cuadreCaja: false,
   efectivo: false,
   usuarios: false,
   red: true,
@@ -136,6 +144,27 @@ const ONLY_CARNE_PERMS: UserPermissions = {
   comparacion: false,
   carne: true,
   ventas: false,
+  auditoriaVentas: false,
+  cuadreCaja: false,
+  efectivo: false,
+  usuarios: false,
+  red: true,
+  actualizarData: false,
+};
+
+const ONLY_CAJAS_PERMS: UserPermissions = {
+  inicio: true,
+  verdurasResumen: false,
+  merma: false,
+  recepcion: false,
+  excel: false,
+  historial: false,
+  catalogo: false,
+  comparacion: false,
+  carne: false,
+  ventas: true,
+  auditoriaVentas: true,
+  cuadreCaja: true,
   efectivo: false,
   usuarios: false,
   red: true,
@@ -409,6 +438,13 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
                 >
                   Solo Carne
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setPerms({ ...ONLY_CAJAS_PERMS })}
+                  className="rounded-lg border border-cyan-200 bg-cyan-50 px-2 py-1 text-cyan-800 hover:bg-cyan-100"
+                >
+                  Solo Cajas
+                </button>
               </div>
             </div>
             {PERMISSION_GROUPS.map((group) => (
@@ -601,6 +637,13 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
                         className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-rose-800 hover:bg-rose-100"
                       >
                         Solo Carne
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditPerms({ ...ONLY_CAJAS_PERMS })}
+                        className="rounded-lg border border-cyan-200 bg-cyan-50 px-2 py-1 text-cyan-800 hover:bg-cyan-100"
+                      >
+                        Solo Cajas
                       </button>
                     </div>
                     {PERMISSION_GROUPS.map((group) => (

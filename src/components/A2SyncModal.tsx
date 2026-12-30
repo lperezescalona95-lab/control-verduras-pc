@@ -248,7 +248,7 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
       });
       onNotify(
         `Data actualizada: ${res.meta.totalCount.toLocaleString('es-VE')} productos indexados${
-          res.salesMeta ? ` · ${res.salesMeta.totalDays} días de ventas` : ''
+          res.salesMeta ? ` · ${res.salesMeta.totalDays} días de ventas (revisa Auditoría A2 en Ventas)` : ''
         }${res.comparisonsUpdated ? ' · comparaciones refrescadas' : ''}.`
       );
     } catch (err) {
@@ -349,7 +349,7 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
               <p className="truncate text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
                 {selectedFolderLabel || lastA2Folder || activeMeta?.sourcePath
                   ? `Última ruta: ${selectedFolderLabel || activeMeta?.sourcePath || lastA2Folder}`
-                  : 'Incluye inventario, costos/precios, categorías y opcionalmente detalle de ventas.'}
+                  : 'Incluye Sinventario, a2InvCostosPrecios, Scategoria, SDetalleVenta, SOperacionInv (y opcionales SOperacionInv.blb, SCierresCaja, SFormasPago, SInstitucion, Susuarios para Cuadre de Cajas).'}
               </p>
               {activeMeta?.importedAt && (
                 <p className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
@@ -420,7 +420,7 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
                       {activeMeta.verdurasCount.toLocaleString('es-VE')}
                     </p>
                     <p className="text-[10px] text-emerald-700/80 dark:text-emerald-400">
-                      Costos, utilidad % y precio con IVA
+                      Costos sin IVA, utilidad % y precio con IVA
                     </p>
                   </div>
                   <div className="rounded-2xl border border-purple-200/80 bg-purple-50/70 p-3 dark:border-purple-500/20 dark:bg-purple-950/30">

@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Banknote,
   Beef,
+  CreditCard,
   FolderSync,
   Leaf,
   Network,
@@ -148,6 +149,14 @@ export const HomeOverviewView: React.FC<HomeOverviewViewProps> = ({
       desc: 'Por producto, factura y cliente',
       icon: <ReceiptText className="h-5 w-5" />,
       accent: 'bg-indigo-500/12 text-indigo-700',
+    },
+    {
+      tab: 'cuadre_caja',
+      perm: 'cuadreCaja',
+      title: 'Cuadre de Cajas',
+      desc: 'Cortes X/Z, puntos y tickets',
+      icon: <CreditCard className="h-5 w-5" />,
+      accent: 'bg-cyan-500/12 text-cyan-700',
     },
     {
       tab: 'efectivo',

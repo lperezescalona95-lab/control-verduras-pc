@@ -7,6 +7,7 @@ import {
   Beef,
   ChevronDown,
   Clock,
+  CreditCard,
   DownloadCloud,
   FileSpreadsheet,
   Home,
@@ -125,6 +126,7 @@ import { CostHistoryModal } from './components/CostHistoryModal';
 import { A2SyncModal } from './components/A2SyncModal';
 import { PriceComparisonView } from './components/PriceComparisonView';
 import { SalesRegistryView } from './components/SalesRegistryView';
+import { RegisterClosureView } from './components/RegisterClosureView';
 import { MeatReconciliationView } from './components/MeatReconciliationView';
 import { UsersPermissionsView } from './components/UsersPermissionsView';
 import { CashControlView } from './components/CashControlView';
@@ -145,6 +147,8 @@ const ALL_PERMS_OPEN: UserPermissions = {
   comparacion: true,
   carne: true,
   ventas: true,
+  auditoriaVentas: true,
+  cuadreCaja: true,
   efectivo: true,
   usuarios: true,
   red: true,
@@ -162,6 +166,7 @@ const TAB_TO_PERM: Record<TabId, keyof UserPermissions> = {
   comparacion: 'comparacion',
   carne: 'carne',
   ventas: 'ventas',
+  cuadre_caja: 'cuadreCaja',
   efectivo: 'efectivo',
   usuarios: 'usuarios',
   red: 'red',
@@ -1284,6 +1289,13 @@ export function App() {
           activeClass: 'bg-indigo-500/12 text-indigo-700 border-indigo-500/30 dark:text-indigo-300',
         },
         {
+          id: 'cuadre_caja' as TabId,
+          perm: 'cuadreCaja' as keyof UserPermissions,
+          label: 'Cuadre de Cajas',
+          icon: <CreditCard className="h-5 w-5 shrink-0" />,
+          activeClass: 'bg-cyan-500/12 text-cyan-700 border-cyan-500/30 dark:text-cyan-300',
+        },
+        {
           id: 'efectivo' as TabId,
           perm: 'efectivo' as keyof UserPermissions,
           label: 'Control Efectivo',
@@ -1827,8 +1839,21 @@ export function App() {
                   <SalesRegistryView
                     lanBaseUrl={lanBaseUrl}
                     canUpdateData={canUpdateData}
+                    canAuditSales={hasPerm('auditoriaVentas')}
+                    userName={currentUser?.displayName || userName || 'Usuario'}
                     a2Meta={a2Meta}
                     salesMeta={salesMeta}
+                    salesVersion={salesVersion}
+                    onOpenDataSync={() => setA2SyncModalOpen(true)}
+                    onNotify={showToast}
+                  />
+                )}
+
+                {activeTab === 'cuadre_caja' && hasPerm('cuadreCaja') && (
+                  <RegisterClosureView
+                    lanBaseUrl={lanBaseUrl}
+                    canUpdateData={canUpdateData}
+                    userName={currentUser?.displayName || userName || 'Usuario'}
                     salesVersion={salesVersion}
                     onOpenDataSync={() => setA2SyncModalOpen(true)}
                     onNotify={showToast}

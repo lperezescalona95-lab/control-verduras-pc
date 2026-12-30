@@ -47,7 +47,9 @@ export interface A2Product {
   isExempt: boolean;
   taxRate: number;
   cost: number;
+  costIva?: number;
   utilityPercent: number;
+  salePriceBase?: number;
   salePrice: number;
 }
 
@@ -71,6 +73,8 @@ export interface A2ImportResult {
 export interface SalesHistoryMeta {
   totalDays: number;
   totalDocs?: number;
+  totalClosures?: number;
+  hasPaymentBlobs?: boolean;
   minDate: string;
   maxDate: string;
   importedAt: string;
@@ -87,20 +91,49 @@ export interface SalesClientSummary {
   notasCount: number;
 }
 
+export type SalesDetailStatus = 'complete' | 'partial' | 'empty';
+
+export interface ExcludedSalesDocRecord {
+  key: string;
+  docNumber: string;
+  date: string;
+  reason: string;
+  excludedBy: string;
+  excludedAt: string;
+}
+
 export interface SalesDocSummary {
   key: string;
+  auto?: number;
   channel: 'caja' | 'nota';
   currency?: 'USD' | 'BS';
   pricingBasis?: 'cost' | 'sale';
   docNumber: string;
+  serie?: string;
   date: string;
+  timeStr?: string;
+  machineName?: string;
   clientName: string;
   clientRif: string;
+  expectedItems?: number;
   itemsCount: number;
   totalQty: number;
-  totalUsd: number;
+  baseBs?: number;
+  ivaBs?: number;
+  igtfBs?: number;
   totalBs: number;
+  baseUsd?: number;
+  ivaUsd?: number;
+  igtfUsd?: number;
+  totalUsd: number;
   exchangeRate: number;
+  detailStatus?: SalesDetailStatus;
+  missingDetailBs?: number;
+  isExcluded?: boolean;
+  exclusionReason?: string;
+  isSuspectedDuplicate?: boolean;
+  duplicateConfidence?: 'alta' | 'media';
+  duplicateGroupId?: string;
 }
 
 export interface SalesDocsTotals {
@@ -108,8 +141,30 @@ export interface SalesDocsTotals {
   facturasCount: number;
   notasCount: number;
   totalQty: number;
+  baseBs?: number;
+  ivaBs?: number;
+  igtfBs?: number;
   totalUsd: number;
   totalBs: number;
+  baseUsd?: number;
+  ivaUsd?: number;
+  igtfUsd?: number;
+  a2DocsCount?: number;
+  a2FacturasCount?: number;
+  a2NotasCount?: number;
+  a2BaseBs?: number;
+  a2IvaBs?: number;
+  a2IgtfBs?: number;
+  a2TotalBs?: number;
+  a2TotalUsd?: number;
+  a2NotasBaseUsd?: number;
+  a2NotasIvaUsd?: number;
+  excludedCount?: number;
+  excludedBs?: number;
+  excludedUsd?: number;
+  duplicateGroupsCount?: number;
+  duplicateHighCount?: number;
+  incompleteDocsCount?: number;
 }
 
 export interface SalesDocsResponse {
@@ -126,6 +181,18 @@ export interface SalesDocLineDetail {
   name: string;
   categoryName: string;
   qty: number;
+  isExempt?: boolean;
+  taxRate?: number;
+  unitBaseUsd?: number;
+  unitBaseBs?: number;
+  unitIvaUsd?: number;
+  unitIvaBs?: number;
+  subtotalBaseUsd?: number;
+  subtotalBaseBs?: number;
+  subtotalIvaUsd?: number;
+  subtotalIvaBs?: number;
+  subtotalTotalUsd?: number;
+  subtotalTotalBs?: number;
   unitPrice: number;
   subtotal: number;
   unitPriceBs: number;
@@ -135,7 +202,208 @@ export interface SalesDocLineDetail {
 }
 
 export interface SalesDocDetail extends SalesDocSummary {
+  taxableBaseBs?: number;
+  exemptBs?: number;
+  taxableBaseUsd?: number;
+  exemptUsd?: number;
+  exclusion?: ExcludedSalesDocRecord | null;
   lines: SalesDocLineDetail[];
+}
+
+export interface SalesReconciliationBridge {
+  a2DocsCount: number;
+  a2TotalBs: number;
+  a2IgtfBs: number;
+  excludedCount: number;
+  excludedBs: number;
+  realDocsTotalBs: number;
+  emptyDetailCount: number;
+  emptyDetailBs: number;
+  partialDetailCount: number;
+  partialDetailMissingBs: number;
+  missingDetailTotalBs: number;
+  duplicateGroupsCount: number;
+  duplicateHighCount: number;
+}
+
+export interface SalesAuditSummary {
+  a2DocsCount: number;
+  a2FacturasCount: number;
+  a2NotasCount: number;
+  a2BaseBs: number;
+  a2IvaBs: number;
+  a2IgtfBs: number;
+  a2TotalBs: number;
+  a2TotalUsd: number;
+  a2NotasBaseUsd: number;
+  a2NotasIvaUsd: number;
+  excludedCount: number;
+  excludedBs: number;
+  excludedUsd: number;
+  realDocsCount: number;
+  realTotalBs: number;
+  realTotalUsd: number;
+  duplicateGroupsCount: number;
+  duplicateHighCount: number;
+  duplicateExtraDocsCount: number;
+  duplicateExtraBs: number;
+  emptyDetailCount: number;
+  emptyDetailBs: number;
+  partialDetailCount: number;
+  partialDetailMissingBs: number;
+  missingDetailTotalBs: number;
+}
+
+export interface SalesAuditDocItem extends SalesDocSummary {
+  exclusion?: ExcludedSalesDocRecord | null;
+  isKeeper?: boolean;
+  suggestedAction?: 'keep' | 'exclude';
+}
+
+export interface SalesAuditDuplicateGroup {
+  id: string;
+  date: string;
+  channel: 'caja' | 'nota';
+  machineName: string;
+  serie: string;
+  expectedItems: number;
+  amountBs: number;
+  amountUsd: number;
+  confidence: 'alta' | 'media';
+  reason: string;
+  keeperDocNumber: string;
+  extraDocsCount: number;
+  extraBs: number;
+  extraUsd: number;
+  docs: SalesAuditDocItem[];
+}
+
+export interface SalesAuditResponse {
+  summary: SalesAuditSummary;
+  duplicateGroups: SalesAuditDuplicateGroup[];
+  incompleteDocs: SalesAuditDocItem[];
+  excludedDocs: SalesAuditDocItem[];
+}
+
+// Cuadre de Cajas, Cortes X / Cierres Z y Conciliador de Tickets
+export interface RegisterManualTicket {
+  id: string;
+  amount: number;
+  ref?: string;
+  methodKey?: string;
+  createdAt: string;
+}
+
+export interface RegisterReconciliationRecord {
+  key: string;
+  countedByMethod: Record<string, number | null>;
+  ticketsByMethod: Record<string, RegisterManualTicket[]>;
+  notes: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface RegisterMethodSummary {
+  key: string;
+  label: string;
+  currency: 'BS' | 'USD';
+  isCustom: boolean;
+  count: number;
+  systemBs: number;
+  systemUsd: number;
+  igtfBs: number;
+  igtfUsd: number;
+  vueltoBs: number;
+  expectedNative: number;
+  expectedBs: number;
+  bankNames: string[];
+  hasTicketDetail: boolean;
+  countedNative: number | null;
+  diffNative: number;
+  countedBs: number;
+  diffBs: number;
+  ticketsCount: number;
+  ticketsSum: number;
+}
+
+export interface RegisterClosureSummary {
+  key: string;
+  date: string;
+  machineName: string;
+  userRaw: string;
+  userName: string;
+  type: 'Z' | 'X' | 'LIVE';
+  startTime: string;
+  endTime: string;
+  docStart: number;
+  docEnd: number;
+  cierreFiscal: number;
+  invoicesCount: number;
+  officialInvoicesCount: number;
+  excludedDocsCount: number;
+  brutoBs: number;
+  ivaBs: number;
+  igtfBs: number;
+  systemTotalBs: number;
+  totalExpectedBs: number;
+  totalCountedBs: number;
+  totalDiffBs: number;
+  hasAnyCounted: boolean;
+  hasPaymentDetail: boolean;
+  status: 'pending' | 'balanced' | 'diff';
+  methods: RegisterMethodSummary[];
+  reconciliation: RegisterReconciliationRecord | null;
+}
+
+export interface RegisterClosuresSummaryStats {
+  closuresCount: number;
+  zCount: number;
+  xCount: number;
+  liveCount: number;
+  balancedCount: number;
+  diffCount: number;
+  pendingCount: number;
+  totalInvoices: number;
+  totalSystemBs: number;
+  totalCountedBs: number;
+  totalDiffBs: number;
+}
+
+export interface RegisterClosuresResponse {
+  date: string;
+  availableDates: string[];
+  exchangeRate: number;
+  hasPaymentBlobs: boolean;
+  hasClosuresTable: boolean;
+  paymentMethodLabels: Record<string, string>;
+  summary: RegisterClosuresSummaryStats;
+  closures: RegisterClosureSummary[];
+}
+
+export interface RegisterSystemPayment {
+  id: string;
+  docKey: string;
+  docNumber: string;
+  timeStr: string;
+  clientName: string;
+  methodKey: string;
+  methodLabel: string;
+  bankCode: string;
+  bankName: string;
+  currency: 'BS' | 'USD';
+  amountBs: number;
+  amountUsd: number;
+  igtfBs: number;
+  igtfUsd: number;
+  physicalAmount: number;
+}
+
+export interface RegisterTicketsResponse {
+  closure: RegisterClosureSummary;
+  selectedMethods: string[];
+  systemPayments: RegisterSystemPayment[];
+  manualTickets: RegisterManualTicket[];
+  exchangeRate: number;
 }
 
 export interface ExchangeRatesPayload {
@@ -168,13 +436,24 @@ export interface SalesSummaryItem {
   categoryCode: string;
   categoryName: string;
   isVerdura: boolean;
+  isExempt?: boolean;
+  taxRate?: number;
   salePrice: number;
   cost: number;
   cajaQty: number;
   notaQty: number;
   totalQty: number;
+  cajaBaseBs?: number;
+  cajaIvaBs?: number;
+  cajaBs?: number;
   cajaUsd?: number;
   notaUsd?: number;
+  notaBaseUsd?: number;
+  notaIvaUsd?: number;
+  notaBaseBs?: number;
+  notaIvaBs?: number;
+  ivaBs?: number;
+  ivaUsd?: number;
   estimatedUsd: number;
   estimatedBs: number;
 }
@@ -184,10 +463,20 @@ export interface SalesSummaryTotals {
   cajaQty: number;
   notaQty: number;
   totalQty: number;
+  cajaBaseBs?: number;
+  cajaIvaBs?: number;
+  cajaBs?: number;
   cajaUsd?: number;
   notaUsd?: number;
+  notaBaseUsd?: number;
+  notaIvaUsd?: number;
+  notaBaseBs?: number;
+  notaIvaBs?: number;
+  ivaBs?: number;
+  ivaUsd?: number;
   estimatedUsd: number;
   estimatedBs: number;
+  reconciliation?: SalesReconciliationBridge;
 }
 
 export interface SalesSummaryResponse {
@@ -221,6 +510,8 @@ export interface UserPermissions {
   comparacion: boolean;
   carne: boolean;
   ventas: boolean;
+  auditoriaVentas: boolean;
+  cuadreCaja: boolean;
   efectivo: boolean;
   usuarios: boolean;
   red: boolean;
@@ -374,6 +665,7 @@ export type TabId =
   | 'comparacion'
   | 'carne'
   | 'ventas'
+  | 'cuadre_caja'
   | 'efectivo'
   | 'usuarios'
   | 'red';
@@ -414,6 +706,9 @@ export interface LanAppState {
   cashMarkets?: CashMarket[];
   cashMovements?: CashMovement[];
   exchangeRates?: Record<string, number>;
+  excludedSalesDocs?: Record<string, ExcludedSalesDocRecord>;
+  registerReconciliations?: Record<string, RegisterReconciliationRecord>;
+  paymentMethodLabels?: Record<string, string>;
   security?: SecuritySettings;
   updatedAt?: string;
 }

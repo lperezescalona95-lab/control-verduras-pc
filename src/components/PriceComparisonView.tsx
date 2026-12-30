@@ -71,7 +71,10 @@ function createDefaultList(): PriceComparisonList {
 interface PendingProductSelection {
   name: string;
   ourPrice: number;
+  ourPriceBase?: number;
   cost: number;
+  taxRate?: number;
+  isExempt?: boolean;
   categoryName?: string;
   a2Code?: string;
   productId?: string;
@@ -275,7 +278,10 @@ export const PriceComparisonView: React.FC<PriceComparisonViewProps> = ({
     setPendingSelection({
       name: item.name,
       ourPrice: item.salePrice,
+      ourPriceBase: item.salePriceBase,
       cost: item.cost,
+      taxRate: item.taxRate,
+      isExempt: item.isExempt,
       categoryName: item.categoryName,
       a2Code: item.code,
     });
@@ -758,22 +764,28 @@ export const PriceComparisonView: React.FC<PriceComparisonViewProps> = ({
                 {pendingSelection.name}
               </p>
               <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
-                Nuestro Precio: <strong>{formatCost(pendingSelection.ourPrice)}</strong> · Costo:{' '}
+                Nuestro Precio: <strong>{formatCost(pendingSelection.ourPrice)}</strong> · Costo s/IVA:{' '}
                 <strong>{pendingSelection.cost > 0 ? formatCost(pendingSelection.cost) : '—'}</strong>
-                {pendingSelection.cost > 0 && (
-                  <>
-                    {' '}
-                    · Margen:{' '}
-                    <strong>
-                      {(
-                        ((pendingSelection.ourPrice - pendingSelection.cost) /
-                          pendingSelection.cost) *
-                        100
-                      ).toFixed(1)}
-                      %
-                    </strong>
-                  </>
-                )}
+                {pendingSelection.isExempt === false && (pendingSelection.taxRate || 0) > 0
+                  ? ` (+IVA ${pendingSelection.taxRate}%)`
+                  : ''}
+                {pendingSelection.cost > 0 && (() => {
+                  const baseCompare =
+                    pendingSelection.ourPriceBase && pendingSelection.ourPriceBase > 0
+                      ? pendingSelection.ourPriceBase
+                      : pendingSelection.isExempt === false && (pendingSelection.taxRate || 0) > 0
+                        ? pendingSelection.ourPrice / (1 + (pendingSelection.taxRate || 0) / 100)
+                        : pendingSelection.ourPrice;
+                  return (
+                    <>
+                      {' '}
+                      · Margen base:{' '}
+                      <strong>
+                        {(((baseCompare - pendingSelection.cost) / pendingSelection.cost) * 100).toFixed(1)}%
+                      </strong>
+                    </>
+                  );
+                })()}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -877,7 +889,7 @@ export const PriceComparisonView: React.FC<PriceComparisonViewProps> = ({
                           <p className="truncate text-[10px] text-slate-400">
                             {item.categoryName} · Cód: {item.code}
                             {item.reference ? ` · Ref: ${item.reference}` : ''}
-                            {!item.isExempt ? ` · +IVA ${item.taxRate}%` : ' · Exento'}
+                            {!item.isExempt ? ` · Costo s/IVA · +IVA ${item.taxRate}%` : ' · Exento'}
                           </p>
                         </div>
                         <div className="flex shrink-0 items-center gap-3 text-right tabular-nums">

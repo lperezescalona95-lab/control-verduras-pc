@@ -51,6 +51,24 @@ function round2(n) {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
+function round3(n) {
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((n + Number.EPSILON) * 1000) / 1000;
+}
+
+function round4(n) {
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((n + Number.EPSILON) * 10000) / 10000;
+}
+
+function formatHoraMs(ms) {
+  if (!Number.isFinite(ms) || ms < 0 || ms >= 86_400_000) return '';
+  const hh = String(Math.floor(ms / 3_600_000)).padStart(2, '0');
+  const mm = String(Math.floor((ms % 3_600_000) / 60_000)).padStart(2, '0');
+  const ss = String(Math.floor((ms % 60_000) / 1000)).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
 // DBISAM / Delphi TTimeStamp epoch: 1970-01-01 = day 719163 (DateDelta 693594 + 25569)
 const DELPHI_UNIX_EPOCH_DAYS = 719163;
 const MS_PER_DAY = 86_400_000;
@@ -281,6 +299,313 @@ function resolveCurrencyFromMoneda(monedaIsUsd, monedaCode, factorCambio) {
   return 'BS';
 }
 
+function findMatchingBlobFile(dir, tableFilePath, baseName) {
+  if (!dir || !fs.existsSync(dir)) return null;
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const isDbk = String(tableFilePath || '').toLowerCase().endsWith('.dbk');
+  const firstExt = isDbk ? '.bbk' : '.blb';
+  const secondExt = isDbk ? '.blb' : '.bbk';
+  const firstTarget = `${baseName}${firstExt}`.toLowerCase();
+  const secondTarget = `${baseName}${secondExt}`.toLowerCase();
+  let firstMatch = null;
+  let secondMatch = null;
+
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const lower = entry.name.toLowerCase();
+    if (lower === firstTarget) firstMatch = path.join(dir, entry.name);
+    else if (lower === secondTarget) secondMatch = path.join(dir, entry.name);
+  }
+  return firstMatch || secondMatch;
+}
+
+function readDbisamBlobChain(blbBuf, startBlock) {
+  if (!blbBuf || !Number.isInteger(startBlock) || startBlock <= 0) return null;
+  const blockSize = 512;
+  const parts = [];
+  let blk = startBlock;
+  let hops = 0;
+  const seen = new Set();
+
+  while (blk > 0 && hops < 32 && !seen.has(blk) && (blk + 1) * blockSize <= blbBuf.length) {
+    seen.add(blk);
+    const off = blk * blockSize;
+    const nextBlk = blbBuf.readUInt32LE(off + 4);
+    const used = blbBuf.readUInt16LE(off + 8);
+    if (hops === 0) {
+      const len = Math.min(used, 494);
+      if (len > 0) parts.push(blbBuf.subarray(off + 18, off + 18 + len));
+    } else {
+      const len = Math.min(used, 502);
+      if (len > 0) parts.push(blbBuf.subarray(off + 10, off + 10 + len));
+    }
+    blk = nextBlk;
+    hops += 1;
+  }
+
+  return parts.length > 0 ? Buffer.concat(parts) : null;
+}
+
+function readShortStr(buf, off, maxLen) {
+  if (!buf || off < 0 || off >= buf.length) return '';
+  const len = Math.min(buf[off], maxLen, buf.length - off - 1);
+  if (len <= 0) return '';
+  return decodeCp1252(buf, off + 1, off + 1 + len).trim();
+}
+
+function readFormasPagoMap(resolvedDir) {
+  const map = new Map();
+  const fpPath = findTableFile(resolvedDir, 'SFormasPago');
+  if (!fpPath) return map;
+  try {
+    const tFp = parseDbisamTable(fpPath);
+    for (let r = 0; r < tFp.recordSlots; r += 1) {
+      if (tFp.isDeleted(r)) continue;
+      const code = tFp.readInt32(r, 'PG_CODE');
+      const name = tFp.readString(r, 'PG_DESCRIPCION');
+      const moneda = tFp.readString(r, 'PG_MONEDA');
+      if (code !== null && code > 0 && name) {
+        map.set(code, { code, name, moneda: moneda || '' });
+      }
+    }
+  } catch {
+    // opcional
+  }
+  return map;
+}
+
+function readBancosMap(resolvedDir) {
+  const map = Object.create(null);
+  const instPath = findTableFile(resolvedDir, 'SInstitucion');
+  if (!instPath) return map;
+  try {
+    const tInst = parseDbisamTable(instPath);
+    for (let r = 0; r < tInst.recordSlots; r += 1) {
+      if (tInst.isDeleted(r)) continue;
+      const code = tInst.readInt32(r, 'FIF_CODIGO');
+      const desc = tInst.readString(r, 'FIF_DESCRIPCION');
+      if (
+        code !== null &&
+        code > 0 &&
+        code < 10000 &&
+        desc &&
+        /^[\x20-\x7eÁÉÍÓÚÑáéíóúñ\-.,()/\s]+$/.test(desc)
+      ) {
+        map[String(code)] = desc;
+      }
+    }
+  } catch {
+    // opcional
+  }
+  return map;
+}
+
+function readUsersMap(resolvedDir) {
+  const map = Object.create(null);
+  const uPath = findTableFile(resolvedDir, 'Susuarios');
+  if (!uPath) return map;
+  try {
+    const tU = parseDbisamTable(uPath);
+    for (let r = 0; r < tU.recordSlots; r += 1) {
+      if (tU.isDeleted(r)) continue;
+      const code = tU.readInt32(r, 'Code');
+      const nombre = tU.readString(r, 'Nombre');
+      const desc = tU.readString(r, 'Descripcion');
+      const display = desc || nombre;
+      if (nombre && display) map[nombre] = display;
+      if (code !== null && code > 0 && display) map[String(code)] = display;
+    }
+  } catch {
+    // opcional
+  }
+  return map;
+}
+
+const STANDARD_PAYMENT_METHODS = [
+  { key: 'efectivo_bs', label: 'Efectivo (Bs.)', currency: 'BS', isCustom: false, code: 0 },
+  { key: 'debito', label: 'Tarjeta de Débito (Punto)', currency: 'BS', isCustom: false, code: 2 },
+  { key: 'transferencia', label: 'Transferencia / Pago Móvil', currency: 'BS', isCustom: false, code: 8 },
+  { key: 'credito', label: 'Tarjeta de Crédito', currency: 'BS', isCustom: false, code: 3 },
+  { key: 'cheque', label: 'Cheque', currency: 'BS', isCustom: false, code: 1 },
+];
+
+function classifyPaymentSlot(tipo, isCustom, monStr, tasa, amtBs, amtExt, formasPagoMap) {
+  if (!isCustom) {
+    if (tipo === 0) return { key: 'efectivo_bs', label: 'Efectivo (Bs.)', currency: 'BS', isCustom: false, code: 0 };
+    if (tipo === 1) return { key: 'cheque', label: 'Cheque', currency: 'BS', isCustom: false, code: 1 };
+    if (tipo === 2) return { key: 'debito', label: 'Tarjeta de Débito (Punto)', currency: 'BS', isCustom: false, code: 2 };
+    if (tipo === 3) return { key: 'credito', label: 'Tarjeta de Crédito', currency: 'BS', isCustom: false, code: 3 };
+    if (tipo === 8) return { key: 'transferencia', label: 'Transferencia / Pago Móvil', currency: 'BS', isCustom: false, code: 8 };
+    return { key: `base_${tipo}`, label: `Medio #${tipo}`, currency: 'BS', isCustom: false, code: tipo };
+  }
+  const fp = formasPagoMap.get(tipo);
+  const label = fp ? fp.name : `Forma Pago #${tipo}`;
+  const isUsd =
+    monStr === '2' ||
+    monStr === '6' ||
+    (fp && (fp.moneda === '2' || fp.moneda === '6')) ||
+    (tasa > 1 && amtExt > 0 && amtBs > 0 && Math.abs(amtExt * tasa - amtBs) < Math.max(5, amtBs * 0.05));
+  return {
+    key: `custom_${tipo}`,
+    label,
+    currency: isUsd ? 'USD' : 'BS',
+    isCustom: true,
+    code: tipo,
+  };
+}
+
+function parsePaymentBlob(blob, formasPagoMap, observedMethodsMap) {
+  if (!blob || blob.length < 168) return [];
+  const out = [];
+  const recSize = 168;
+  const count = Math.floor(blob.length / recSize);
+
+  for (let i = 0; i < count; i += 1) {
+    const o = i * recSize;
+    const amtLo = blob.readUInt32LE(o + 152);
+    const amtHi = blob.readInt32LE(o + 156);
+    const amtBsRaw = (amtHi * 4294967296 + amtLo) / 10000;
+    const amtBs = Number.isFinite(amtBsRaw) && amtBsRaw >= 0 && amtBsRaw < 1e11 ? round2(amtBsRaw) : 0;
+
+    const amtExtRaw = blob.readDoubleLE(o + 144);
+    const amtExt = Number.isFinite(amtExtRaw) && amtExtRaw >= 0 && amtExtRaw < 1e10 ? round2(amtExtRaw) : 0;
+    if (amtBs <= 0 && amtExt <= 0) continue;
+
+    const tipo = blob.readInt32LE(o + 0);
+    const isCustom = blob[o + 116] === 1;
+    const bankCode = readShortStr(blob, o + 4, 20);
+    const monStr = readShortStr(blob, o + 111, 10);
+    const tasaRaw = blob.readDoubleLE(o + 128);
+    const tasa = validExchangeRate(tasaRaw);
+    const igtfFlag = blob[o + 28];
+    const igtfExtRaw = blob.readDoubleLE(o + 32);
+    const igtfExt =
+      igtfFlag === 1 && Number.isFinite(igtfExtRaw) && igtfExtRaw > 0 && igtfExtRaw < 1e7
+        ? round2(igtfExtRaw)
+        : 0;
+
+    const meta = classifyPaymentSlot(tipo, isCustom, monStr, tasa, amtBs, amtExt, formasPagoMap);
+    if (!observedMethodsMap.has(meta.key)) {
+      observedMethodsMap.set(meta.key, meta);
+    }
+
+    const igtfBs = igtfExt > 0 && tasa > 1 ? round2(igtfExt * tasa) : 0;
+    const amtUsd = meta.currency === 'USD' ? amtExt : 0;
+    const igtfUsd = meta.currency === 'USD' ? igtfExt : 0;
+    out.push([meta.key, amtBs, amtUsd, igtfBs, igtfUsd, bankCode]);
+  }
+  return out;
+}
+
+function readRegisterClosuresFromFolder(resolvedDir) {
+  const scPath = findTableFile(resolvedDir, 'SCierresCaja');
+  if (!scPath) return [];
+  try {
+    const tSc = parseDbisamTable(scPath);
+    const rawRows = [];
+    for (let r = 0; r < tSc.recordSlots; r += 1) {
+      if (tSc.isDeleted(r)) continue;
+      const machineName = tSc.readString(r, 'FP_MACHINENAME');
+      const dtInt = tSc.readInt32(r, 'FP_FECHAINICIO') || tSc.readInt32(r, 'FP_FECHAFINAL');
+      if (!machineName || !dtInt || dtInt < 700000 || dtInt > 800000) continue;
+      const dateIso = new Date((dtInt - DELPHI_UNIX_EPOCH_DAYS) * MS_PER_DAY).toISOString().slice(0, 10);
+      const dtEndInt = tSc.readInt32(r, 'FP_FECHAFINAL');
+      const endDateIso =
+        dtEndInt && dtEndInt >= 700000 && dtEndInt <= 800000
+          ? new Date((dtEndInt - DELPHI_UNIX_EPOCH_DAYS) * MS_PER_DAY).toISOString().slice(0, 10)
+          : dateIso;
+      const tipoCierreFlag = tSc.readBool(r, 'FP_TIPOCIERRE');
+      const type = tipoCierreFlag === 1 ? 'Z' : 'X';
+      const horaIni = tSc.readInt32(r, 'FP_HORAINICIO') || 0;
+      const horaFin = tSc.readInt32(r, 'FP_HORAFINAL') || 0;
+      const docStart = tSc.readInt32(r, 'FP_DOCUMENTOINICIO') || 0;
+      const docEnd = tSc.readInt32(r, 'FP_DOCUMENTOFINAL') || 0;
+      const cierreFiscal = tSc.readInt32(r, 'FP_CIERREFISCAL') || 0;
+      const numFacturas = tSc.readInt32(r, 'FP_NUMEROFACTURAS') || 0;
+      const numDevoluciones = tSc.readInt32(r, 'FP_NUMDEVOLUCIONES') || 0;
+      const userRaw = tSc.readString(r, 'FP_USERS');
+      const d = (fn) => {
+        const v = tSc.readDouble(r, fn);
+        return v !== null && Number.isFinite(v) && v >= 0 ? round2(v) : 0;
+      };
+      const bruto = d('FP_MONTOBRUTO');
+      const gravable = d('FP_MONTOGRAVABLE1');
+      const exento = d('FP_MONTOEXENTO1');
+      const iva = d('FP_MONTOIMPUESTO1');
+      const efectivo = d('FP_MONTOEFECTIVO');
+      const cheque = d('FP_MONTOCHEQUE');
+      const tDebito = d('FP_MONTOTDEBITO');
+      const tCredito = d('FP_MONTOTCREDITO');
+      const otrosCesta = round2(
+        d('FP_MONTOCESTA1') + d('FP_MONTOCESTA2') + d('FP_MONTOCESTA3') + d('FP_MONTOCESTA4')
+      );
+
+      rawRows.push({
+        date: dateIso,
+        endDate: endDateIso,
+        machineName,
+        userRaw,
+        type,
+        startTime: formatHoraMs(horaIni),
+        endTime: formatHoraMs(horaFin),
+        startMs: horaIni,
+        endMs: horaFin,
+        docStart,
+        docEnd,
+        cierreFiscal,
+        numFacturas,
+        numDevoluciones,
+        bruto,
+        gravable,
+        exento,
+        iva,
+        totalNeto: round2(bruto + iva),
+        efectivo,
+        cheque,
+        tDebito,
+        tCredito,
+        otrosCesta,
+      });
+    }
+
+    // Deduplicar pares (Corte X + Cierre Z) identicos que a2 escribe con milisegundos de diferencia
+    const zKeys = new Set();
+    for (let i = 0; i < rawRows.length; i += 1) {
+      const row = rawRows[i];
+      if (row.type === 'Z') {
+        zKeys.add(`${row.date}|${row.machineName}|${row.docStart}-${row.docEnd}|${row.cierreFiscal}`);
+      }
+    }
+
+    const deduped = [];
+    const seenKeys = new Set();
+    for (let i = 0; i < rawRows.length; i += 1) {
+      const row = rawRows[i];
+      const basePairKey = `${row.date}|${row.machineName}|${row.docStart}-${row.docEnd}|${row.cierreFiscal}`;
+      if (row.type === 'X' && zKeys.has(basePairKey)) {
+        continue;
+      }
+      const key = `${row.date}|${row.machineName}|${row.type}|${row.docStart}-${row.docEnd}|${row.cierreFiscal}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      deduped.push({
+        key,
+        ...row,
+        hasXCopy: row.type === 'Z',
+      });
+    }
+
+    return deduped;
+  } catch {
+    return [];
+  }
+}
+
 function medianOf(arr) {
   if (!arr || arr.length === 0) return 0;
   const sorted = [...arr].sort((a, b) => a - b);
@@ -294,10 +619,37 @@ function readSalesFromFolder(resolvedDir) {
   const salesPath = findTableFile(resolvedDir, 'SDetalleVenta');
   if (!salesPath) return null;
 
-  // Leer clientes, moneda y encabezados de operacion (opcionales)
+  // Leer clientes, moneda, formas de pago, bancos, usuarios y encabezados de operacion (opcionales)
   const clientsMap = readClientsMap(resolvedDir);
   const { rateHint: monedaRateHint, monedaIsUsd } = readSMonedaInfo(resolvedDir);
+  const formasPagoMap = readFormasPagoMap(resolvedDir);
+  const banksMap = readBancosMap(resolvedDir);
+  const a2UsersMap = readUsersMap(resolvedDir);
+  const observedMethodsMap = new Map();
+  for (let i = 0; i < STANDARD_PAYMENT_METHODS.length; i += 1) {
+    observedMethodsMap.set(STANDARD_PAYMENT_METHODS[i].key, STANDARD_PAYMENT_METHODS[i]);
+  }
+  for (const fp of formasPagoMap.values()) {
+    const isUsd = fp.moneda === '2' || fp.moneda === '6';
+    observedMethodsMap.set(`custom_${fp.code}`, {
+      key: `custom_${fp.code}`,
+      label: fp.name,
+      currency: isUsd ? 'USD' : 'BS',
+      isCustom: true,
+      code: fp.code,
+    });
+  }
+
   const opPath = findTableFile(resolvedDir, 'SOperacionInv');
+  const opBlbPath = opPath ? findMatchingBlobFile(resolvedDir, opPath, 'SOperacionInv') : null;
+  let opBlbBuf = null;
+  if (opBlbPath) {
+    try {
+      opBlbBuf = fs.readFileSync(opBlbPath);
+    } catch {
+      opBlbBuf = null;
+    }
+  }
   const opDocsMap = new Map();
   const ratesSamplesByDay = Object.create(null);
 
@@ -329,9 +681,22 @@ function readSalesFromFolder(resolvedDir) {
     const oPers = oFields.FTI_PERSONACONTACTO;
     const oRif = oFields.FTI_RIFCLIENTE;
     const oTot = oFields.FTI_TOTALNETO;
+    const oBruto = oFields.FTI_TOTALBRUTO;
+    const oBase1 = oFields.FTI_BASEIMPONIBLE;
+    const oImp1 = oFields.FTI_IMPUESTO1MONTO;
+    const oImp1Pct = oFields.FTI_IMPUESTO1PORCENT;
+    const oBaseIgtf = oFields.FTI_BASEIGTF;
+    const oCuadre = oFields.FTI_DESCUENTOCUADRE;
+    const oTotItems = oFields.FTI_TOTALITEMS;
+    const oHora = oFields.FTI_HORA;
+    const oMachine = oFields.FTI_MACHINENAME;
+    const oSerie = oFields.FTI_SERIE;
     const oMoneda = oFields.FTI_MONEDA;
     const oFactor = oFields.FTI_FACTORCAMBIO;
     const oFactorRef = oFields.FTI_FACTORREFERENCIA;
+    const oFormaPago = oFields.FTI_FORMADEPAGO;
+    const oVuelto = oFields.FTI_VUELTO;
+    const oUser = oFields.FTI_USER;
 
     if (oAuto && oTipo && oSt && oLast > 0) {
       const oStart = 512 + oCount * 768;
@@ -389,34 +754,94 @@ function readSalesFromFolder(resolvedDir) {
         const clientRec = clientsMap.get(clientCode);
         const clientName = contactName || (clientRec ? clientRec.name : '') || 'CONSUMIDOR FINAL';
         const clientRif = readOStr(base, oRif) || (clientRec ? clientRec.rif : '') || '';
-        const totalNetoRaw = oTot && ob[base + oTot.offset] !== 0 ? ob.readDoubleLE(base + oTot.offset + 1) : 0;
+        const readODbl = (f) => (f && ob[base + f.offset] !== 0 ? ob.readDoubleLE(base + f.offset + 1) : 0);
+        const readOInt = (f) => (f && ob[base + f.offset] !== 0 ? ob.readInt32LE(base + f.offset + 1) : 0);
+
+        const totalNetoRaw = readODbl(oTot);
         const totalNeto = Number.isFinite(totalNetoRaw) && totalNetoRaw >= 0 ? round2(totalNetoRaw) : 0;
+        const totalBrutoRaw = readODbl(oBruto);
+        const totalBruto = Number.isFinite(totalBrutoRaw) && totalBrutoRaw >= 0 ? round2(totalBrutoRaw) : 0;
+        const baseImpRaw = readODbl(oBase1);
+        const baseImponible = Number.isFinite(baseImpRaw) && baseImpRaw >= 0 ? round2(baseImpRaw) : 0;
+        const ivaRaw = readODbl(oImp1);
+        const ivaAmount = Number.isFinite(ivaRaw) && ivaRaw >= 0 ? round2(ivaRaw) : 0;
+        const ivaPctRaw = readODbl(oImp1Pct);
+        const ivaPercent =
+          Number.isFinite(ivaPctRaw) && ivaPctRaw > 0 && ivaPctRaw < 100
+            ? round2(ivaPctRaw)
+            : ivaAmount > 0
+              ? 16
+              : 0;
+        const igtfBaseRaw = readODbl(oBaseIgtf);
+        const igtfBase = Number.isFinite(igtfBaseRaw) && igtfBaseRaw >= 0 ? round2(igtfBaseRaw) : 0;
+        const igtfAmount = isCaja && igtfBase > 0 ? round2(igtfBase * 0.03) : 0;
+        const cuadreRaw = readODbl(oCuadre);
+        const descuentoCuadre = Number.isFinite(cuadreRaw) ? round2(cuadreRaw) : 0;
+        const expectedItemsRaw = readOInt(oTotItems);
+        const expectedItems = Number.isFinite(expectedItemsRaw) && expectedItemsRaw >= 0 ? expectedItemsRaw : 0;
+        const horaRaw = readOInt(oHora);
+        const horaMs = Number.isFinite(horaRaw) && horaRaw >= 0 ? horaRaw : 0;
+        const timeStr = formatHoraMs(horaMs);
+        const machineName = readOStr(base, oMachine);
+        const serie = readOStr(base, oSerie);
         const monedaCode = oMoneda && ob[base + oMoneda.offset] !== 0 ? ob.readInt32LE(base + oMoneda.offset + 1) : null;
-        const factorCambioRaw = oFactor && ob[base + oFactor.offset] !== 0 ? ob.readDoubleLE(base + oFactor.offset + 1) : 0;
-        const factorRefRaw = oFactorRef && ob[base + oFactorRef.offset] !== 0 ? ob.readDoubleLE(base + oFactorRef.offset + 1) : 0;
+        const factorCambioRaw = readODbl(oFactor);
+        const factorRefRaw = readODbl(oFactorRef);
         const currency = resolveCurrencyFromMoneda(monedaIsUsd, monedaCode, factorCambioRaw);
         const exchangeRate = validExchangeRate(factorCambioRaw) || validExchangeRate(factorRefRaw);
         const channel = isCaja ? 'caja' : 'nota';
+        const vueltoRaw = readODbl(oVuelto);
+        const vuelto = Number.isFinite(vueltoRaw) && vueltoRaw >= 0 && vueltoRaw < 1e10 ? round2(vueltoRaw) : 0;
+        const userCode = readOInt(oUser);
+        let pays = null;
+        if (isCaja && opBlbBuf && oFormaPago && ob[base + oFormaPago.offset] !== 0) {
+          const bStart = ob.readUInt32LE(base + oFormaPago.offset + 1);
+          if (bStart > 0) {
+            const blob = readDbisamBlobChain(opBlbBuf, bStart);
+            if (blob) {
+              const parsedPays = parsePaymentBlob(blob, formasPagoMap, observedMethodsMap);
+              if (parsedPays.length > 0) pays = parsedPays;
+            }
+          }
+        }
 
         if (exchangeRate > 1 && dateIso) {
           if (!ratesSamplesByDay[dateIso]) ratesSamplesByDay[dateIso] = [];
           ratesSamplesByDay[dateIso].push(exchangeRate);
         }
 
-        opDocsMap.set(auto, {
+        const docObj = {
+          v: 3,
           key: `${channel}-${auto}`,
           auto,
           channel,
           currency,
           docNumber,
+          serie,
           date: dateIso,
+          horaMs,
+          timeStr,
+          machineName,
           clientCode,
           clientName,
           clientRif,
+          expectedItems,
+          totalBruto,
+          baseImponible,
+          ivaAmount,
+          ivaPercent,
+          igtfBase,
+          igtfAmount,
+          descuentoCuadre,
           totalNeto,
           exchangeRate,
           lines: [],
-        });
+        };
+        if (pays) docObj.pays = pays;
+        if (vuelto > 0) docObj.vuelto = vuelto;
+        if (userCode > 0) docObj.userCode = userCode;
+
+        opDocsMap.set(auto, docObj);
       }
     }
   }
@@ -448,6 +873,10 @@ function readSalesFromFolder(resolvedDir) {
   const fQty = fields.FDI_CANTIDAD;
   const fOpAuto = fields.FDI_OPERACION_AUTOINCREMENT;
   const fPrice = fields.FDI_PRECIODEVENTA;
+  const fPriceBase = fields.FDI_PRECIOCONDESCUENTO;
+  const fPriceNoDisc = fields.FDI_PRECIOSINDESCUENTO;
+  const fTaxPct = fields.FDI_IMPUESTO1;
+  const fTaxAmt = fields.FDI_MONTOIMPUESTO1;
   const fMoneda = fields.FDI_MONEDA;
   const fFactor = fields.FDI_FACTORCAMBIO;
 
@@ -511,7 +940,24 @@ function readSalesFromFolder(resolvedDir) {
     }
     let entry = dayMap[code];
     if (!entry) {
-      entry = { cajaQty: 0, notaQty: 0, cajaUsd: 0, cajaBs: 0, notaUsd: 0, notaBs: 0 };
+      entry = {
+        cajaQty: 0,
+        notaQty: 0,
+        cajaBaseBs: 0,
+        cajaIvaBs: 0,
+        cajaTotalBs: 0,
+        cajaBaseUsd: 0,
+        cajaIvaUsd: 0,
+        cajaTotalUsd: 0,
+        cajaBsNoRate: 0,
+        cajaIvaBsNoRate: 0,
+        notaBaseUsd: 0,
+        notaIvaUsd: 0,
+        notaBaseBs: 0,
+        notaIvaBs: 0,
+        notaUsdNoRate: 0,
+        notaIvaUsdNoRate: 0,
+      };
       dayMap[code] = entry;
     }
 
@@ -525,14 +971,52 @@ function readSalesFromFolder(resolvedDir) {
       }
     }
 
-    const unitPriceRaw =
-      fPrice && buf[base + fPrice.offset] !== 0
-        ? buf.readDoubleLE(base + fPrice.offset + 1)
+    const readLineDbl = (f) =>
+      f && buf[base + f.offset] !== 0 ? buf.readDoubleLE(base + f.offset + 1) : 0;
+
+    const unitFinalCandidate = readLineDbl(fPrice);
+    let unitFinalRaw =
+      Number.isFinite(unitFinalCandidate) && unitFinalCandidate >= 0 && unitFinalCandidate < 1_000_000_000
+        ? unitFinalCandidate
         : 0;
-    const unitPrice =
-      Number.isFinite(unitPriceRaw) && unitPriceRaw >= 0 && unitPriceRaw < 1_000_000_000
-        ? round2(unitPriceRaw)
+    const taxPctCandidate = readLineDbl(fTaxPct);
+    const taxPct =
+      Number.isFinite(taxPctCandidate) && taxPctCandidate > 0.001 && taxPctCandidate < 100
+        ? round2(taxPctCandidate)
         : 0;
+    const unitIvaCandidate = readLineDbl(fTaxAmt);
+    let unitIvaRaw =
+      Number.isFinite(unitIvaCandidate) && unitIvaCandidate >= 0 && unitIvaCandidate < 1_000_000_000
+        ? unitIvaCandidate
+        : 0;
+    const baseCandidate1 = readLineDbl(fPriceBase);
+    const baseCandidate2 = readLineDbl(fPriceNoDisc);
+    let unitBaseRaw =
+      Number.isFinite(baseCandidate1) && baseCandidate1 > 0 && baseCandidate1 < 1_000_000_000
+        ? baseCandidate1
+        : Number.isFinite(baseCandidate2) && baseCandidate2 > 0 && baseCandidate2 < 1_000_000_000
+          ? baseCandidate2
+          : 0;
+
+    if (unitBaseRaw <= 0 && unitFinalRaw > 0) {
+      if (unitIvaRaw > 0 && unitIvaRaw < unitFinalRaw) {
+        unitBaseRaw = unitFinalRaw - unitIvaRaw;
+      } else if (taxPct > 0) {
+        unitBaseRaw = unitFinalRaw / (1 + taxPct / 100);
+      } else {
+        unitBaseRaw = unitFinalRaw;
+      }
+    }
+    if (unitIvaRaw <= 0 && taxPct > 0 && unitFinalRaw > unitBaseRaw) {
+      unitIvaRaw = unitFinalRaw - unitBaseRaw;
+    }
+    if (unitFinalRaw <= 0 && unitBaseRaw > 0) {
+      unitFinalRaw = unitBaseRaw + unitIvaRaw;
+    }
+
+    const lineBase = qty * unitBaseRaw;
+    const lineIva = qty * unitIvaRaw;
+    const lineFinal = qty * unitFinalRaw;
 
     let lineCurrency;
     let lineRate;
@@ -544,10 +1028,7 @@ function readSalesFromFolder(resolvedDir) {
         fMoneda && buf[base + fMoneda.offset] !== 0
           ? buf.readInt32LE(base + fMoneda.offset + 1)
           : null;
-      const lineFactorRaw =
-        fFactor && buf[base + fFactor.offset] !== 0
-          ? buf.readDoubleLE(base + fFactor.offset + 1)
-          : 0;
+      const lineFactorRaw = readLineDbl(fFactor);
       lineCurrency = resolveCurrencyFromMoneda(monedaIsUsd, lineMonedaCode, lineFactorRaw);
       lineRate = validExchangeRate(lineFactorRaw);
       if (lineRate > 1 && isoDate) {
@@ -559,29 +1040,80 @@ function readSalesFromFolder(resolvedDir) {
     if (isCaja) {
       entry.cajaQty += qty;
       cajaRows += 1;
-      if (unitPrice > 0) {
-        if (lineCurrency === 'USD') entry.cajaUsd += qty * unitPrice;
-        else if (lineRate > 1) entry.cajaUsd += (qty * unitPrice) / lineRate;
-        else entry.cajaBs += qty * unitPrice;
+      if (lineFinal > 0 || lineBase > 0) {
+        if (lineCurrency === 'BS') {
+          entry.cajaBaseBs += lineBase;
+          entry.cajaIvaBs += lineIva;
+          entry.cajaTotalBs += lineFinal;
+          if (lineRate > 1) {
+            entry.cajaBaseUsd += lineBase / lineRate;
+            entry.cajaIvaUsd += lineIva / lineRate;
+            entry.cajaTotalUsd += lineFinal / lineRate;
+          } else {
+            entry.cajaBsNoRate += lineFinal;
+            entry.cajaIvaBsNoRate += lineIva;
+          }
+        } else {
+          entry.cajaBaseUsd += lineBase;
+          entry.cajaIvaUsd += lineIva;
+          entry.cajaTotalUsd += lineFinal;
+          if (lineRate > 1) {
+            entry.cajaBaseBs += lineBase * lineRate;
+            entry.cajaIvaBs += lineIva * lineRate;
+            entry.cajaTotalBs += lineFinal * lineRate;
+          }
+        }
       }
     } else {
       entry.notaQty += qty;
       notaRows += 1;
-      if (unitPrice > 0) {
-        if (lineCurrency === 'USD') entry.notaUsd += qty * unitPrice;
-        else if (lineRate > 1) entry.notaUsd += (qty * unitPrice) / lineRate;
-        else entry.notaBs += qty * unitPrice;
+      if (lineBase > 0) {
+        // Notas de entrega: se valoran a COSTO BASE SIN IVA (el IVA queda desglosado aparte)
+        if (lineCurrency === 'USD') {
+          entry.notaBaseUsd += lineBase;
+          entry.notaIvaUsd += lineIva;
+          if (lineRate > 1) {
+            entry.notaBaseBs += lineBase * lineRate;
+            entry.notaIvaBs += lineIva * lineRate;
+          } else {
+            entry.notaUsdNoRate += lineBase;
+            entry.notaIvaUsdNoRate += lineIva;
+          }
+        } else {
+          entry.notaBaseBs += lineBase;
+          entry.notaIvaBs += lineIva;
+          if (lineRate > 1) {
+            entry.notaBaseUsd += lineBase / lineRate;
+            entry.notaIvaUsd += lineIva / lineRate;
+          }
+        }
       }
     }
 
     // Vincular linea al documento de operacion (Factura o Nota de Entrega)
     if (doc) {
       if (!doc.date) doc.date = isoDate;
-      doc.lines.push([code, Math.round(qty * 1000) / 1000, unitPrice]);
+      const qty3 = round3(qty);
+      if (taxPct > 0 || unitIvaRaw > 0.0001) {
+        doc.lines.push([code, qty3, round4(unitBaseRaw), round4(unitIvaRaw), taxPct]);
+      } else {
+        doc.lines.push([code, qty3, round4(unitBaseRaw)]);
+      }
     }
   }
 
   const dates = Object.keys(byDay).sort();
+
+  // Incluir tambien las fechas que solo existen en SOperacionInv (ej. facturas sin lineas en SDetalleVenta)
+  const opDatesSet = new Set(dates);
+  if (opPath) {
+    for (const doc of opDocsMap.values()) {
+      if (doc.date && (doc.lines.length > 0 || doc.totalNeto > 0 || doc.totalBruto > 0 || doc.expectedItems > 0)) {
+        opDatesSet.add(doc.date);
+      }
+    }
+  }
+  const allDates = Array.from(opDatesSet).sort();
 
   // Calcular tasa diaria (mediana de FTI_FACTORCAMBIO / FTI_FACTORREFERENCIA por fecha)
   const ratesByDay = {};
@@ -591,14 +1123,14 @@ function readSalesFromFolder(resolvedDir) {
     const med = medianOf(ratesSamplesByDay[dt]);
     if (med > 1) ratesByDay[dt] = med;
   }
-  if (monedaRateHint > 1 && dates.length > 0) {
-    const latestDay = dates[dates.length - 1];
+  if (monedaRateHint > 1 && allDates.length > 0) {
+    const latestDay = allDates[allDates.length - 1];
     if (!ratesByDay[latestDay]) {
       ratesByDay[latestDay] = monedaRateHint;
     }
   }
 
-  // Redondear a 3 decimales (qty) y 2 decimales (USD) y convertir a objetos planos serializables
+  // Redondear a 3 decimales (qty) y 2 decimales (montos) y guardar valores nativos exactos + IVA desglosado
   const cleanByDay = {};
   for (let i = 0; i < dates.length; i += 1) {
     const d = dates[i];
@@ -609,32 +1141,61 @@ function readSalesFromFolder(resolvedDir) {
     for (let j = 0; j < codes.length; j += 1) {
       const c = codes[j];
       const entry = src[c];
-      const finalCajaUsd = round2(entry.cajaUsd + (dayRate > 1 ? entry.cajaBs / dayRate : 0));
-      const finalNotaUsd = round2(entry.notaUsd + (dayRate > 1 ? entry.notaBs / dayRate : 0));
+      const finalCajaTotalUsd = round2(entry.cajaTotalUsd + (dayRate > 1 ? entry.cajaBsNoRate / dayRate : 0));
+      const finalCajaIvaUsd = round2(entry.cajaIvaUsd + (dayRate > 1 ? entry.cajaIvaBsNoRate / dayRate : 0));
+      const finalNotaBaseUsd = round2(entry.notaBaseUsd);
+      const finalNotaIvaUsd = round2(entry.notaIvaUsd);
+      const finalCajaTotalBs = round2(entry.cajaTotalBs);
+      const finalCajaBaseBs = round2(entry.cajaBaseBs);
+      const finalCajaIvaBs = round2(entry.cajaIvaBs);
+      const finalNotaBaseBs = round2(entry.notaBaseBs + (dayRate > 1 ? entry.notaUsdNoRate * dayRate : 0));
+      const finalNotaIvaBs = round2(entry.notaIvaBs + (dayRate > 1 ? entry.notaIvaUsdNoRate * dayRate : 0));
+
       dst[c] = [
-        Math.round(entry.cajaQty * 1000) / 1000,
-        Math.round(entry.notaQty * 1000) / 1000,
-        finalCajaUsd,
-        finalNotaUsd,
+        round3(entry.cajaQty), // 0: qty caja
+        round3(entry.notaQty), // 1: qty notas
+        finalCajaTotalUsd, // 2: caja total USD (con IVA)
+        finalNotaBaseUsd, // 3: nota costo base USD (SIN IVA)
+        finalCajaTotalBs, // 4: caja total Bs real (con IVA)
+        finalCajaBaseBs, // 5: caja base Bs real (SIN IVA)
+        finalCajaIvaBs, // 6: caja IVA Bs real
+        finalNotaBaseBs, // 7: nota costo base Bs real (SIN IVA)
+        finalNotaIvaUsd, // 8: nota IVA USD desglosado (NO sumado)
+        finalNotaIvaBs, // 9: nota IVA Bs desglosado (NO sumado)
+        finalCajaIvaUsd, // 10: caja IVA USD desglosado
       ];
     }
     cleanByDay[d] = dst;
   }
 
-  // Compactar documentos con lineas
+  // NO descartar facturas sin lineas en SDetalleVenta para cuadrar 100% con A2 y auditarlas
   const docs = opPath
-    ? Array.from(opDocsMap.values()).filter((d) => d.lines.length > 0 && d.date)
+    ? Array.from(opDocsMap.values()).filter(
+        (d) =>
+          d.date &&
+          (d.lines.length > 0 || d.totalNeto > 0 || d.totalBruto > 0 || d.expectedItems > 0)
+      )
     : null;
+
+  const closures = readRegisterClosuresFromFolder(resolvedDir);
+  const paymentCatalog = Array.from(observedMethodsMap.values());
 
   return {
     byDay: cleanByDay,
     docs,
     ratesByDay,
+    closures,
+    paymentCatalog,
+    banks: banksMap,
+    a2Users: a2UsersMap,
+    hasPaymentBlobs: Boolean(opBlbBuf),
     stats: {
-      daysCount: dates.length,
+      daysCount: allDates.length,
       docsCount: docs ? docs.length : 0,
-      minDate: dates[0] || '',
-      maxDate: dates[dates.length - 1] || '',
+      closuresCount: closures.length,
+      hasPaymentBlobs: Boolean(opBlbBuf),
+      minDate: allDates[0] || '',
+      maxDate: allDates[allDates.length - 1] || '',
       cajaRows,
       notaRows,
       importedAt: new Date().toISOString(),
@@ -692,15 +1253,19 @@ function readA2Folder(selectedFolder) {
       priceRaw = costRaw * (1 + utilRaw / 100);
     }
 
-    const cost = round2(costRaw * mult);
-    const salePrice = round2(priceRaw * mult);
+    const cost = round2(costRaw); // Costo base SIN IVA
+    const costIva = isExempt ? 0 : round2(costRaw * (taxRate / 100));
+    const salePriceBase = round2(priceRaw); // Precio venta base SIN IVA
+    const salePrice = round2(priceRaw * mult); // PVP final (con IVA si aplica)
     const utilityPercent =
-      cost > 0 && salePrice > 0 ? round2(((salePrice / cost) - 1) * 100) : round2(utilRaw);
+      costRaw > 0 && priceRaw > 0 ? round2(((priceRaw / costRaw) - 1) * 100) : round2(utilRaw);
 
     cpMap.set(itemCode, {
       isExempt,
       taxRate,
       cost,
+      costIva,
+      salePriceBase,
       salePrice,
       utilityPercent,
     });
@@ -739,6 +1304,8 @@ function readA2Folder(selectedFolder) {
       isExempt: true,
       taxRate: 0,
       cost: 0,
+      costIva: 0,
+      salePriceBase: 0,
       salePrice: 0,
       utilityPercent: 0,
     };
@@ -774,7 +1341,9 @@ function readA2Folder(selectedFolder) {
       isExempt: cp.isExempt,
       taxRate: cp.taxRate,
       cost: cp.cost,
+      costIva: cp.costIva,
       utilityPercent: cp.utilityPercent,
+      salePriceBase: cp.salePriceBase,
       salePrice: cp.salePrice,
     });
   }

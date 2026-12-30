@@ -18,6 +18,8 @@ const DEFAULT_ADMIN_PERMISSIONS = {
   comparacion: true,
   carne: true,
   ventas: true,
+  auditoriaVentas: true,
+  cuadreCaja: true,
   efectivo: true,
   usuarios: true,
   red: true,
@@ -35,6 +37,8 @@ const DEFAULT_OPERATOR_PERMISSIONS = {
   comparacion: true,
   carne: false,
   ventas: false,
+  auditoriaVentas: false,
+  cuadreCaja: false,
   efectivo: false,
   usuarios: false,
   red: true,
@@ -72,6 +76,12 @@ function normalizePermissions(input, fallback = DEFAULT_OPERATOR_PERMISSIONS) {
     comparacion: src.comparacion !== undefined ? Boolean(src.comparacion) : Boolean(fallback.comparacion),
     carne: src.carne !== undefined ? Boolean(src.carne) : Boolean(fallback.carne),
     ventas: src.ventas !== undefined ? Boolean(src.ventas) : Boolean(fallback.ventas),
+    auditoriaVentas:
+      src.auditoriaVentas !== undefined
+        ? Boolean(src.auditoriaVentas)
+        : Boolean(fallback.auditoriaVentas),
+    cuadreCaja:
+      src.cuadreCaja !== undefined ? Boolean(src.cuadreCaja) : Boolean(fallback.cuadreCaja),
     efectivo: src.efectivo !== undefined ? Boolean(src.efectivo) : Boolean(fallback.efectivo),
     usuarios: src.usuarios !== undefined ? Boolean(src.usuarios) : Boolean(fallback.usuarios),
     red: src.red !== undefined ? Boolean(src.red) : Boolean(fallback.red),
@@ -170,6 +180,8 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
   const salesDocsTempFile = path.join(dataDir, 'sales-docs.tmp.json');
   const productHistFile = path.join(dataDir, 'product-history.json');
   const productHistTempFile = path.join(dataDir, 'product-history.tmp.json');
+  const registerClosuresFile = path.join(dataDir, 'register-closures.json');
+  const registerClosuresTempFile = path.join(dataDir, 'register-closures.tmp.json');
 
   let state = {
     products: [],
@@ -181,6 +193,9 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     cashMarkets: [],
     cashMovements: [],
     exchangeRates: {},
+    excludedSalesDocs: {},
+    registerReconciliations: {},
+    paymentMethodLabels: {},
     security: {
       enabled: true,
       masterMigratedV109: true,
@@ -240,6 +255,24 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
           parsed.exchangeRates && typeof parsed.exchangeRates === 'object' && !Array.isArray(parsed.exchangeRates)
             ? parsed.exchangeRates
             : {},
+        excludedSalesDocs:
+          parsed.excludedSalesDocs &&
+          typeof parsed.excludedSalesDocs === 'object' &&
+          !Array.isArray(parsed.excludedSalesDocs)
+            ? parsed.excludedSalesDocs
+            : {},
+        registerReconciliations:
+          parsed.registerReconciliations &&
+          typeof parsed.registerReconciliations === 'object' &&
+          !Array.isArray(parsed.registerReconciliations)
+            ? parsed.registerReconciliations
+            : {},
+        paymentMethodLabels:
+          parsed.paymentMethodLabels &&
+          typeof parsed.paymentMethodLabels === 'object' &&
+          !Array.isArray(parsed.paymentMethodLabels)
+            ? parsed.paymentMethodLabels
+            : {},
         security: {
           enabled: enabledFlag,
           masterMigratedV109: migratedFlag,
@@ -288,6 +321,13 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         categoryCode: item.categoryCode || 'SIN_CAT',
         categoryName: item.categoryName || 'SIN CATEGORIA',
         isVerdura: Boolean(item.isVerdura),
+        isExempt: item.isExempt !== false,
+        taxRate: Number.isFinite(item.taxRate) ? item.taxRate : 0,
+        salePriceBase: Number.isFinite(item.salePriceBase)
+          ? item.salePriceBase
+          : Number.isFinite(item.salePrice)
+            ? item.salePrice
+            : 0,
         salePrice: Number.isFinite(item.salePrice) ? item.salePrice : 0,
         cost: Number.isFinite(item.cost) ? item.cost : 0,
       };
@@ -373,7 +413,7 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     }
     for (let i = 0; i < incomingDocs.length; i += 1) {
       const d = incomingDocs[i];
-      if (d && d.key && Array.isArray(d.lines) && d.lines.length > 0) {
+      if (d && d.key && Array.isArray(d.lines) && d.date) {
         salesDocsMap.set(d.key, d);
       }
     }
@@ -408,6 +448,98 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
   function saveSalesToDisk() {
     fs.writeFileSync(salesTempFile, JSON.stringify(salesData), 'utf8');
     fs.renameSync(salesTempFile, salesFile);
+  }
+
+  // Cierres de caja (SCierresCaja) y catalogos de formas de pago / bancos / usuarios a2
+  let registerClosuresData = {
+    version: 1,
+    closures: [],
+    paymentCatalog: [],
+    banks: {},
+    a2Users: {},
+    hasPaymentBlobs: false,
+  };
+
+  if (fs.existsSync(registerClosuresFile)) {
+    try {
+      const parsedRc = JSON.parse(fs.readFileSync(registerClosuresFile, 'utf8'));
+      if (parsedRc && typeof parsedRc === 'object') {
+        registerClosuresData = {
+          version: 1,
+          closures: Array.isArray(parsedRc.closures) ? parsedRc.closures : [],
+          paymentCatalog: Array.isArray(parsedRc.paymentCatalog) ? parsedRc.paymentCatalog : [],
+          banks: parsedRc.banks && typeof parsedRc.banks === 'object' ? parsedRc.banks : {},
+          a2Users: parsedRc.a2Users && typeof parsedRc.a2Users === 'object' ? parsedRc.a2Users : {},
+          hasPaymentBlobs: Boolean(parsedRc.hasPaymentBlobs),
+        };
+      }
+    } catch (err) {
+      console.error('Error reading register-closures.json:', err);
+    }
+  }
+
+  function saveRegisterClosuresToDisk() {
+    fs.writeFileSync(registerClosuresTempFile, JSON.stringify(registerClosuresData), 'utf8');
+    fs.renameSync(registerClosuresTempFile, registerClosuresFile);
+  }
+
+  function mergeRegisterClosures(incomingSales) {
+    if (!incomingSales || typeof incomingSales !== 'object') return;
+    let changed = false;
+
+    if (Array.isArray(incomingSales.closures) && incomingSales.closures.length > 0) {
+      const incomingDates = new Set(
+        incomingSales.closures
+          .map((c) => c && c.date)
+          .filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d))
+      );
+      const preserved = registerClosuresData.closures.filter(
+        (c) => c && !incomingDates.has(c.date)
+      );
+      const nextMap = new Map();
+      for (let i = 0; i < preserved.length; i += 1) {
+        if (preserved[i].key) nextMap.set(preserved[i].key, preserved[i]);
+      }
+      for (let i = 0; i < incomingSales.closures.length; i += 1) {
+        const c = incomingSales.closures[i];
+        if (c && c.key) nextMap.set(c.key, c);
+      }
+      registerClosuresData.closures = Array.from(nextMap.values());
+      changed = true;
+    }
+
+    if (Array.isArray(incomingSales.paymentCatalog) && incomingSales.paymentCatalog.length > 0) {
+      const catMap = new Map();
+      for (let i = 0; i < registerClosuresData.paymentCatalog.length; i += 1) {
+        const m = registerClosuresData.paymentCatalog[i];
+        if (m && m.key) catMap.set(m.key, m);
+      }
+      for (let i = 0; i < incomingSales.paymentCatalog.length; i += 1) {
+        const m = incomingSales.paymentCatalog[i];
+        if (m && m.key) catMap.set(m.key, m);
+      }
+      registerClosuresData.paymentCatalog = Array.from(catMap.values());
+      changed = true;
+    }
+
+    if (incomingSales.banks && typeof incomingSales.banks === 'object' && Object.keys(incomingSales.banks).length > 0) {
+      registerClosuresData.banks = { ...registerClosuresData.banks, ...incomingSales.banks };
+      changed = true;
+    }
+
+    if (incomingSales.a2Users && typeof incomingSales.a2Users === 'object' && Object.keys(incomingSales.a2Users).length > 0) {
+      registerClosuresData.a2Users = { ...registerClosuresData.a2Users, ...incomingSales.a2Users };
+      changed = true;
+    }
+
+    if (incomingSales.hasPaymentBlobs && !registerClosuresData.hasPaymentBlobs) {
+      registerClosuresData.hasPaymentBlobs = true;
+      changed = true;
+    }
+
+    if (changed) {
+      saveRegisterClosuresToDisk();
+    }
   }
 
   function getMergedRatesMap() {
@@ -489,11 +621,15 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       mergeSalesDocs(incomingSales.docs, coveredDates);
     }
 
+    mergeRegisterClosures(incomingSales);
+
     const allDates = Object.keys(salesData.byDay).sort();
     const nowIso = new Date().toISOString();
     salesData.meta = {
       totalDays: allDates.length,
       totalDocs: salesDocsMap.size,
+      totalClosures: registerClosuresData.closures.length,
+      hasPaymentBlobs: Boolean(registerClosuresData.hasPaymentBlobs),
       minDate: allDates[0] || '',
       maxDate: allDates[allDates.length - 1] || '',
       importedAt: nowIso,
@@ -515,80 +651,647 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     return doc && doc.channel === 'nota' && Number(doc.exchangeRate) > 1 ? 'USD' : 'BS';
   }
 
+  function hasManualRateForDate(dateStr) {
+    if (!dateStr || !state.exchangeRates || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+    const v = Number(state.exchangeRates[dateStr]);
+    return Number.isFinite(v) && v > 0;
+  }
+
+  function getDocExclusion(key) {
+    if (!key || !state.excludedSalesDocs) return null;
+    const rec = state.excludedSalesDocs[key];
+    return rec && typeof rec === 'object' ? rec : null;
+  }
+
   function computeDocDetailData(doc) {
     const isNota = doc.channel === 'nota';
+    const isV3 = Number(doc.v) >= 3;
     const currency = resolveDocCurrency(doc);
     const rate = resolveRateForDate(doc.date, doc.exchangeRate);
+
     let totalQty = 0;
-    let totalBsCalc = 0;
-    let totalUsdCalc = 0;
-    const lines = doc.lines.map(([code, qty, unitPriceRaw]) => {
+    let linesBaseBsSum = 0;
+    let linesIvaBsSum = 0;
+    let linesFinalBsSum = 0;
+    let linesTaxableBaseBsSum = 0;
+    let linesBaseUsdSum = 0;
+    let linesIvaUsdSum = 0;
+    let linesFinalUsdSum = 0;
+    let linesTaxableBaseUsdSum = 0;
+
+    const rawLines = Array.isArray(doc.lines) ? doc.lines : [];
+    const lines = rawLines.map((line) => {
+      const code = line[0];
+      const qty = line[1];
+      const unitBaseRawInput = Number(line[2]) > 0 ? Number(line[2]) : 0;
       const prod = resolveProductInfo(code);
       const qNum = Number(qty) || 0;
-      const rawPrice = Number(unitPriceRaw) > 0 ? Number(unitPriceRaw) : 0;
-      const fallbackUsd = isNota ? Number(prod?.cost) || 0 : Number(prod?.salePrice) || 0;
+      const fallbackUsd = isNota ? Number(prod?.cost) || 0 : Number(prod?.salePriceBase ?? prod?.salePrice) || 0;
 
-      let unitPriceUsd = 0;
-      let subtotalUsd = 0;
-      let unitPriceBs = 0;
-      let subtotalBs = 0;
+      const hasTupleTax = line.length >= 5;
+      const taxRate = hasTupleTax
+        ? Number(line[4]) > 0
+          ? round2(Number(line[4]))
+          : 0
+        : isV3
+          ? 0
+          : prod && prod.isExempt === false && Number(prod.taxRate) > 0
+            ? round2(Number(prod.taxRate))
+            : 0;
+      const isExempt = taxRate <= 0;
+      const unitIvaRawInput = hasTupleTax && Number(line[3]) > 0 ? Number(line[3]) : 0;
+
+      let unitBaseUsd = 0;
+      let unitBaseBs = 0;
+      let unitIvaUsd = 0;
+      let unitIvaBs = 0;
+      let subtotalBaseUsd = 0;
+      let subtotalBaseBs = 0;
+      let subtotalIvaUsd = 0;
+      let subtotalIvaBs = 0;
+      let subtotalTotalUsd = 0;
+      let subtotalTotalBs = 0;
 
       if (currency === 'USD') {
-        unitPriceUsd = rawPrice > 0 ? round2(rawPrice) : round2(fallbackUsd);
-        subtotalUsd = round2(qNum * unitPriceUsd);
-        unitPriceBs = rate > 0 ? round2(unitPriceUsd * rate) : 0;
-        subtotalBs = rate > 0 ? round2(subtotalUsd * rate) : 0;
+        const effUnitBaseUsd = unitBaseRawInput > 0 ? unitBaseRawInput : fallbackUsd;
+        const effUnitIvaUsd = unitIvaRawInput;
+        unitBaseUsd = round2(effUnitBaseUsd);
+        unitIvaUsd = round2(effUnitIvaUsd);
+        subtotalBaseUsd = round2(qNum * effUnitBaseUsd);
+        subtotalIvaUsd = round2(qNum * effUnitIvaUsd);
+        subtotalTotalUsd = isNota ? subtotalBaseUsd : round2(subtotalBaseUsd + subtotalIvaUsd);
+
+        unitBaseBs = rate > 0 ? round2(effUnitBaseUsd * rate) : 0;
+        unitIvaBs = rate > 0 ? round2(effUnitIvaUsd * rate) : 0;
+        subtotalBaseBs = rate > 0 ? round2(subtotalBaseUsd * rate) : 0;
+        subtotalIvaBs = rate > 0 ? round2(subtotalIvaUsd * rate) : 0;
+        subtotalTotalBs = isNota ? subtotalBaseBs : round2(subtotalBaseBs + subtotalIvaBs);
       } else {
-        unitPriceBs =
-          rawPrice > 0
-            ? round2(rawPrice)
+        const effUnitBaseBs =
+          unitBaseRawInput > 0
+            ? unitBaseRawInput
             : rate > 0 && fallbackUsd > 0
-              ? round2(fallbackUsd * rate)
+              ? fallbackUsd * rate
               : 0;
-        subtotalBs = round2(qNum * unitPriceBs);
-        unitPriceUsd =
-          rate > 0 && unitPriceBs > 0 ? round2(unitPriceBs / rate) : round2(fallbackUsd);
-        subtotalUsd =
-          rate > 0 && subtotalBs > 0 ? round2(subtotalBs / rate) : round2(qNum * unitPriceUsd);
+        const effUnitIvaBs = unitIvaRawInput;
+        unitBaseBs = round2(effUnitBaseBs);
+        unitIvaBs = round2(effUnitIvaBs);
+        subtotalBaseBs = round2(qNum * effUnitBaseBs);
+        subtotalIvaBs = round2(qNum * effUnitIvaBs);
+        subtotalTotalBs = isNota ? subtotalBaseBs : round2(subtotalBaseBs + subtotalIvaBs);
+
+        unitBaseUsd = rate > 0 && effUnitBaseBs > 0 ? round2(effUnitBaseBs / rate) : round2(fallbackUsd);
+        unitIvaUsd = rate > 0 && effUnitIvaBs > 0 ? round2(effUnitIvaBs / rate) : 0;
+        subtotalBaseUsd = rate > 0 && subtotalBaseBs > 0 ? round2(subtotalBaseBs / rate) : round2(qNum * unitBaseUsd);
+        subtotalIvaUsd = rate > 0 && subtotalIvaBs > 0 ? round2(subtotalIvaBs / rate) : 0;
+        subtotalTotalUsd = isNota ? subtotalBaseUsd : round2(subtotalBaseUsd + subtotalIvaUsd);
       }
 
       totalQty += qNum;
-      totalBsCalc += subtotalBs;
-      totalUsdCalc += subtotalUsd;
+      linesBaseBsSum += subtotalBaseBs;
+      linesIvaBsSum += subtotalIvaBs;
+      linesFinalBsSum += subtotalBaseBs + subtotalIvaBs;
+      linesBaseUsdSum += subtotalBaseUsd;
+      linesIvaUsdSum += subtotalIvaUsd;
+      linesFinalUsdSum += subtotalBaseUsd + subtotalIvaUsd;
+      if (!isExempt) {
+        linesTaxableBaseBsSum += subtotalBaseBs;
+        linesTaxableBaseUsdSum += subtotalBaseUsd;
+      }
 
       return {
         code,
         name: prod?.name || `Producto ${code}`,
         categoryName: prod?.categoryName || 'SIN CATEGORIA',
         qty: qNum,
-        unitPrice: unitPriceUsd,
-        subtotal: subtotalUsd,
-        unitPriceBs,
-        subtotalBs,
-        unitPriceUsd,
-        subtotalUsd,
+        isExempt,
+        taxRate,
+        unitBaseUsd,
+        unitBaseBs,
+        unitIvaUsd,
+        unitIvaBs,
+        subtotalBaseUsd,
+        subtotalBaseBs,
+        subtotalIvaUsd,
+        subtotalIvaBs,
+        subtotalTotalUsd,
+        subtotalTotalBs,
+        // Campos retrocompatibles (Notas = costo base SIN IVA; Caja = precio base + IVA aparte)
+        unitPrice: unitBaseUsd,
+        subtotal: subtotalTotalUsd,
+        unitPriceUsd: unitBaseUsd,
+        unitPriceBs: unitBaseBs,
+        subtotalUsd: subtotalTotalUsd,
+        subtotalBs: subtotalTotalBs,
       };
     });
 
-    const docTotalNeto = Number(doc.totalNeto) || 0;
+    const hdrBruto = Number(doc.totalBruto) || 0;
+    const hdrBaseImp = Number(doc.baseImponible) || 0;
+    const hdrIva = Number(doc.ivaAmount) || 0;
+    const hdrNeto = Number(doc.totalNeto) || 0;
+    const hdrIgtf = Number(doc.igtfAmount) || 0;
+
+    let baseBs = 0;
+    let taxableBaseBs = 0;
+    let exemptBs = 0;
+    let ivaBs = 0;
+    let igtfBs = 0;
     let totalBs = 0;
+
+    let baseUsd = 0;
+    let taxableBaseUsd = 0;
+    let exemptUsd = 0;
+    let ivaUsd = 0;
+    let igtfUsd = 0;
     let totalUsd = 0;
-    if (currency === 'USD') {
-      totalUsd = round2(docTotalNeto > 0 ? docTotalNeto : totalUsdCalc);
+
+    if (isNota) {
+      // Notas de Entrega: el TOTAL se valora a COSTO BASE SIN IVA; el IVA se desglosa aparte
+      if (currency === 'USD') {
+        baseUsd = round2(hdrBruto > 0 ? hdrBruto : linesBaseUsdSum > 0 ? linesBaseUsdSum : hdrNeto);
+        ivaUsd = round2(hdrIva > 0 ? hdrIva : linesIvaUsdSum);
+        taxableBaseUsd = round2(hdrBaseImp > 0 ? hdrBaseImp : linesTaxableBaseUsdSum);
+        exemptUsd = round2(Math.max(0, baseUsd - taxableBaseUsd));
+        totalUsd = baseUsd;
+        igtfUsd = 0;
+
+        baseBs = rate > 0 ? round2(baseUsd * rate) : 0;
+        taxableBaseBs = rate > 0 ? round2(taxableBaseUsd * rate) : 0;
+        exemptBs = rate > 0 ? round2(Math.max(0, baseBs - taxableBaseBs)) : 0;
+        ivaBs = rate > 0 ? round2(ivaUsd * rate) : 0;
+        igtfBs = 0;
+        totalBs = baseBs;
+      } else {
+        baseBs = round2(hdrBruto > 0 ? hdrBruto : linesBaseBsSum > 0 ? linesBaseBsSum : hdrNeto);
+        ivaBs = round2(hdrIva > 0 ? hdrIva : linesIvaBsSum);
+        taxableBaseBs = round2(hdrBaseImp > 0 ? hdrBaseImp : linesTaxableBaseBsSum);
+        exemptBs = round2(Math.max(0, baseBs - taxableBaseBs));
+        totalBs = baseBs;
+        igtfBs = 0;
+
+        baseUsd = rate > 0 ? round2(baseBs / rate) : round2(linesBaseUsdSum);
+        taxableBaseUsd = rate > 0 ? round2(taxableBaseBs / rate) : round2(linesTaxableBaseUsdSum);
+        exemptUsd = round2(Math.max(0, baseUsd - taxableBaseUsd));
+        ivaUsd = rate > 0 ? round2(ivaBs / rate) : round2(linesIvaUsdSum);
+        igtfUsd = 0;
+        totalUsd = baseUsd;
+      }
+    } else if (currency === 'USD') {
+      const netoUsd = round2(hdrNeto > 0 ? hdrNeto : linesFinalUsdSum);
+      baseUsd = round2(hdrBruto > 0 ? hdrBruto : hdrIva > 0 ? Math.max(0, netoUsd - hdrIva) : linesBaseUsdSum);
+      ivaUsd = round2(hdrIva > 0 ? hdrIva : Math.max(0, netoUsd - baseUsd));
+      taxableBaseUsd = round2(hdrBaseImp > 0 ? hdrBaseImp : linesTaxableBaseUsdSum);
+      exemptUsd = round2(Math.max(0, baseUsd - taxableBaseUsd));
+      igtfUsd = round2(hdrIgtf);
+      totalUsd = round2(netoUsd + igtfUsd);
+
+      baseBs = rate > 0 ? round2(baseUsd * rate) : 0;
+      taxableBaseBs = rate > 0 ? round2(taxableBaseUsd * rate) : 0;
+      exemptBs = rate > 0 ? round2(Math.max(0, baseBs - taxableBaseBs)) : 0;
+      ivaBs = rate > 0 ? round2(ivaUsd * rate) : 0;
+      igtfBs = rate > 0 ? round2(igtfUsd * rate) : 0;
       totalBs = rate > 0 ? round2(totalUsd * rate) : 0;
     } else {
-      totalBs = round2(docTotalNeto > 0 ? docTotalNeto : totalBsCalc);
-      totalUsd = rate > 0 && totalBs > 0 ? round2(totalBs / rate) : round2(totalUsdCalc);
+      // Facturas de Caja (BS): Base + IVA + IGTF 3% = Total exacto de A2
+      const netoBs = round2(hdrNeto > 0 ? hdrNeto : linesFinalBsSum);
+      baseBs = round2(hdrBruto > 0 ? hdrBruto : hdrIva > 0 ? Math.max(0, netoBs - hdrIva) : linesBaseBsSum);
+      ivaBs = round2(hdrIva > 0 ? hdrIva : Math.max(0, netoBs - baseBs));
+      taxableBaseBs = round2(hdrBaseImp > 0 ? hdrBaseImp : linesTaxableBaseBsSum);
+      exemptBs = round2(Math.max(0, baseBs - taxableBaseBs));
+      igtfBs = round2(hdrIgtf);
+      totalBs = round2(netoBs + igtfBs);
+
+      baseUsd = rate > 0 ? round2(baseBs / rate) : round2(linesBaseUsdSum);
+      taxableBaseUsd = rate > 0 ? round2(taxableBaseBs / rate) : round2(linesTaxableBaseUsdSum);
+      exemptUsd = round2(Math.max(0, baseUsd - taxableBaseUsd));
+      ivaUsd = rate > 0 ? round2(ivaBs / rate) : round2(linesIvaUsdSum);
+      igtfUsd = rate > 0 ? round2(igtfBs / rate) : 0;
+      totalUsd = rate > 0 ? round2(totalBs / rate) : round2(linesFinalUsdSum);
     }
+
+    const expectedItems = Number(doc.expectedItems) || 0;
+    const savedLinesCount = rawLines.length;
+    const expectedLineTotalBs = isNota ? baseBs : round2(totalBs - igtfBs);
+    const actualLineTotalBs = isNota ? linesBaseBsSum : linesFinalBsSum;
+
+    let detailStatus = 'complete';
+    let missingDetailBs = 0;
+    if (savedLinesCount === 0 && expectedLineTotalBs > 0) {
+      detailStatus = 'empty';
+      missingDetailBs = round2(expectedLineTotalBs);
+    } else if (
+      (expectedItems > 0 && savedLinesCount < expectedItems) ||
+      Math.abs(expectedLineTotalBs - actualLineTotalBs) > 1.0
+    ) {
+      detailStatus = 'partial';
+      missingDetailBs = round2(Math.max(0, expectedLineTotalBs - actualLineTotalBs));
+    }
+
+    const exclusion = getDocExclusion(doc.key);
 
     return {
       currency,
       pricingBasis: isNota ? 'cost' : 'sale',
       rate,
       totalQty: Math.round(totalQty * 1000) / 1000,
-      totalUsd,
+      baseBs,
+      taxableBaseBs,
+      exemptBs,
+      ivaBs,
+      igtfBs,
       totalBs,
+      baseUsd,
+      taxableBaseUsd,
+      exemptUsd,
+      ivaUsd,
+      igtfUsd,
+      totalUsd,
+      expectedItems,
+      detailStatus,
+      missingDetailBs,
+      isExcluded: Boolean(exclusion),
+      exclusion,
       lines,
+    };
+  }
+
+  function computeLinesOverlap(linesA, linesB) {
+    if (!Array.isArray(linesA) || !Array.isArray(linesB) || linesA.length === 0 || linesB.length === 0) {
+      return 0;
+    }
+    const setA = new Set(linesA.map((l) => `${l[0]}:${Number(l[1]) || 0}`));
+    let common = 0;
+    for (let i = 0; i < linesB.length; i += 1) {
+      if (setA.has(`${linesB[i][0]}:${Number(linesB[i][1]) || 0}`)) common += 1;
+    }
+    const denom = Math.min(linesA.length, linesB.length);
+    return denom > 0 ? common / denom : 0;
+  }
+
+  function isGenericClientName(name) {
+    const n = normalizeText(name || '');
+    return !n || n.includes('consumidor final');
+  }
+
+  function analyzeSalesAudit({ startDate = '', endDate = '', channel = 'all' } = {}) {
+    const minD = typeof startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(startDate) ? startDate : '';
+    const maxD = typeof endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? endDate : '';
+
+    const entries = [];
+    let a2FacturasCount = 0;
+    let a2NotasCount = 0;
+    let a2BaseBs = 0;
+    let a2IvaBs = 0;
+    let a2IgtfBs = 0;
+    let a2TotalBs = 0;
+    let a2TotalUsd = 0;
+    let a2NotasBaseUsd = 0;
+    let a2NotasIvaUsd = 0;
+
+    let excludedCount = 0;
+    let excludedBs = 0;
+    let excludedUsd = 0;
+
+    let emptyDetailCount = 0;
+    let emptyDetailBs = 0;
+    let partialDetailCount = 0;
+    let partialDetailMissingBs = 0;
+
+    const incompleteDocs = [];
+    const excludedDocs = [];
+
+    for (const doc of salesDocsMap.values()) {
+      if (minD && doc.date < minD) continue;
+      if (maxD && doc.date > maxD) continue;
+      if (channel === 'caja' && doc.channel !== 'caja') continue;
+      if (channel === 'nota' && doc.channel !== 'nota') continue;
+
+      const c = computeDocDetailData(doc);
+      const item = {
+        key: doc.key,
+        auto: doc.auto || 0,
+        channel: doc.channel,
+        currency: c.currency,
+        docNumber: doc.docNumber,
+        serie: doc.serie || '',
+        date: doc.date,
+        horaMs: Number(doc.horaMs) || 0,
+        timeStr: doc.timeStr || '',
+        machineName: doc.machineName || '',
+        clientName: doc.clientName || 'CONSUMIDOR FINAL',
+        clientRif: doc.clientRif || '',
+        expectedItems: c.expectedItems,
+        itemsCount: Array.isArray(doc.lines) ? doc.lines.length : 0,
+        totalQty: c.totalQty,
+        baseBs: c.baseBs,
+        ivaBs: c.ivaBs,
+        igtfBs: c.igtfBs,
+        totalBs: c.totalBs,
+        baseUsd: c.baseUsd,
+        ivaUsd: c.ivaUsd,
+        igtfUsd: c.igtfUsd,
+        totalUsd: c.totalUsd,
+        exchangeRate: c.rate,
+        detailStatus: c.detailStatus,
+        missingDetailBs: c.missingDetailBs,
+        isExcluded: c.isExcluded,
+        exclusion: c.exclusion || null,
+        rawLines: Array.isArray(doc.lines) ? doc.lines : [],
+      };
+      entries.push(item);
+
+      if (doc.channel === 'caja') a2FacturasCount += 1;
+      else {
+        a2NotasCount += 1;
+        a2NotasBaseUsd += c.baseUsd;
+        a2NotasIvaUsd += c.ivaUsd;
+      }
+      a2BaseBs += c.baseBs;
+      a2IvaBs += c.ivaBs;
+      a2IgtfBs += c.igtfBs;
+      a2TotalBs += c.totalBs;
+      a2TotalUsd += c.totalUsd;
+
+      if (c.isExcluded) {
+        excludedCount += 1;
+        excludedBs += c.totalBs;
+        excludedUsd += c.totalUsd;
+        excludedDocs.push(item);
+      }
+
+      if (c.detailStatus === 'empty') {
+        emptyDetailCount += 1;
+        emptyDetailBs += c.missingDetailBs;
+        incompleteDocs.push(item);
+      } else if (c.detailStatus === 'partial') {
+        partialDetailCount += 1;
+        partialDetailMissingBs += c.missingDetailBs;
+        incompleteDocs.push(item);
+      }
+    }
+
+    const detailRank = { complete: 2, partial: 1, empty: 0 };
+    const duplicateGroups = [];
+    const suspectedMap = new Map();
+    const groupedByRule1 = new Set();
+
+    const registerGroup = (cluster, confidence, reason, groupId) => {
+      const sorted = [...cluster].sort((a, b) => {
+        if (a.horaMs !== b.horaMs) return a.horaMs - b.horaMs;
+        return a.auto - b.auto;
+      });
+      // Conservar el de mejor integridad de detalle; empate -> primero cronologicamente
+      let keeper = sorted[0];
+      for (let i = 1; i < sorted.length; i += 1) {
+        const cand = sorted[i];
+        if (detailRank[cand.detailStatus] > detailRank[keeper.detailStatus]) {
+          keeper = cand;
+        }
+      }
+
+      let extraBs = 0;
+      let extraUsd = 0;
+      let extraDocsCount = 0;
+
+      const groupDocs = sorted.map((d) => {
+        const isKeeper = d.key === keeper.key;
+        if (!isKeeper) {
+          extraDocsCount += 1;
+          extraBs += d.totalBs;
+          extraUsd += d.totalUsd;
+        }
+        suspectedMap.set(d.key, {
+          groupId,
+          confidence,
+          isSuggestedDuplicate: !isKeeper,
+          keeperDocNumber: keeper.docNumber,
+          reason,
+        });
+        return {
+          key: d.key,
+          auto: d.auto,
+          channel: d.channel,
+          currency: d.currency,
+          docNumber: d.docNumber,
+          serie: d.serie,
+          date: d.date,
+          timeStr: d.timeStr,
+          machineName: d.machineName,
+          clientName: d.clientName,
+          clientRif: d.clientRif,
+          expectedItems: d.expectedItems,
+          itemsCount: d.itemsCount,
+          totalQty: d.totalQty,
+          baseBs: d.baseBs,
+          ivaBs: d.ivaBs,
+          igtfBs: d.igtfBs,
+          totalBs: d.totalBs,
+          baseUsd: d.baseUsd,
+          ivaUsd: d.ivaUsd,
+          igtfUsd: d.igtfUsd,
+          totalUsd: d.totalUsd,
+          exchangeRate: d.exchangeRate,
+          detailStatus: d.detailStatus,
+          missingDetailBs: d.missingDetailBs,
+          isExcluded: d.isExcluded,
+          exclusion: d.exclusion,
+          isKeeper,
+          suggestedAction: isKeeper ? 'keep' : 'exclude',
+        };
+      });
+
+      duplicateGroups.push({
+        id: groupId,
+        date: keeper.date,
+        channel: keeper.channel,
+        machineName: keeper.machineName || keeper.serie || 'SIN CAJA',
+        serie: keeper.serie,
+        expectedItems: keeper.expectedItems || keeper.itemsCount,
+        amountBs: keeper.totalBs,
+        amountUsd: keeper.totalUsd,
+        confidence,
+        reason,
+        keeperDocNumber: keeper.docNumber,
+        extraDocsCount,
+        extraBs: round2(extraBs),
+        extraUsd: round2(extraUsd),
+        docs: groupDocs,
+      });
+    };
+
+    // Regla 1: Mismo numero de documento y serie el mismo dia
+    const byDocNum = new Map();
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i];
+      const k = `${e.date}|${e.channel}|${e.serie}|${e.docNumber}`;
+      if (!byDocNum.has(k)) byDocNum.set(k, []);
+      byDocNum.get(k).push(e);
+    }
+    let groupSeq = 0;
+    for (const list of byDocNum.values()) {
+      if (list.length < 2) continue;
+      groupSeq += 1;
+      registerGroup(
+        list,
+        'alta',
+        'Mismo número de documento y serie repetido el mismo día',
+        `dup-num-${groupSeq}`
+      );
+      for (let i = 0; i < list.length; i += 1) groupedByRule1.add(list[i].key);
+    }
+
+    // Regla 2: Misma caja/equipo + misma cant. de items + mismo monto exacto en <= 30 min
+    const bySig = new Map();
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i];
+      if (groupedByRule1.has(e.key)) continue;
+      const itemsKey = e.expectedItems || e.itemsCount;
+      const amountKey = e.channel === 'nota' ? e.baseUsd.toFixed(2) : round2(e.totalBs - e.igtfBs).toFixed(2);
+      const boxKey = normalizeText(e.machineName || e.serie || 'sin_caja');
+      const sig = `${e.date}|${e.channel}|${boxKey}|${itemsKey}|${amountKey}`;
+      if (!bySig.has(sig)) bySig.set(sig, []);
+      bySig.get(sig).push(e);
+    }
+
+    for (const list of bySig.values()) {
+      if (list.length < 2) continue;
+      list.sort((a, b) => {
+        if (a.horaMs !== b.horaMs) return a.horaMs - b.horaMs;
+        return a.auto - b.auto;
+      });
+
+      const clusters = [];
+      let current = [list[0]];
+      for (let i = 1; i < list.length; i += 1) {
+        const prev = current[current.length - 1];
+        const curr = list[i];
+        const diffMs = prev.horaMs > 0 && curr.horaMs > 0 ? Math.abs(curr.horaMs - prev.horaMs) : 0;
+        if (diffMs <= 1_800_000) {
+          current.push(curr);
+        } else {
+          if (current.length >= 2) clusters.push(current);
+          current = [curr];
+        }
+      }
+      if (current.length >= 2) clusters.push(current);
+
+      for (const cluster of clusters) {
+        const hasIncomplete = cluster.some((x) => x.detailStatus !== 'complete');
+        const itemsCnt = cluster[0].expectedItems || cluster[0].itemsCount;
+        const maxBs = Math.max(...cluster.map((x) => x.totalBs));
+        if (itemsCnt <= 1 && maxBs < 2000 && !hasIncomplete) continue;
+
+        let maxOverlap = 0;
+        let sameNonGenericClient = false;
+        let minDiffMs = Infinity;
+        for (let i = 0; i < cluster.length; i += 1) {
+          for (let j = i + 1; j < cluster.length; j += 1) {
+            const a = cluster[i];
+            const b = cluster[j];
+            if (a.horaMs > 0 && b.horaMs > 0) {
+              minDiffMs = Math.min(minDiffMs, Math.abs(b.horaMs - a.horaMs));
+            }
+            const ov = computeLinesOverlap(a.rawLines, b.rawLines);
+            if (ov > maxOverlap) maxOverlap = ov;
+            if (
+              !isGenericClientName(a.clientName) &&
+              normalizeText(a.clientName) === normalizeText(b.clientName)
+            ) {
+              sameNonGenericClient = true;
+            }
+          }
+        }
+
+        let confidence = null;
+        let reason = '';
+        if (hasIncomplete) {
+          confidence = 'alta';
+          reason = 'Misma caja, monto e ítems; intento anterior quedó vacío o incompleto en A2';
+        } else if (itemsCnt >= 2 && maxOverlap >= 0.8) {
+          confidence = 'alta';
+          reason = `Misma caja, monto e ítems con ${Math.round(maxOverlap * 100)}% de productos idénticos`;
+        } else if (itemsCnt >= 2 && sameNonGenericClient && minDiffMs <= 900_000) {
+          confidence = 'alta';
+          reason = 'Mismo cliente, caja, monto e ítems en menos de 15 minutos';
+        } else if (itemsCnt >= 2) {
+          confidence = 'media';
+          reason = 'Misma caja, monto exacto y cantidad de ítems en menos de 30 minutos';
+        } else if (maxOverlap >= 0.8 && sameNonGenericClient && minDiffMs <= 900_000) {
+          confidence = 'alta';
+          reason = 'Mismo cliente, producto y monto en menos de 15 minutos';
+        }
+
+        if (!confidence) continue;
+        groupSeq += 1;
+        registerGroup(cluster, confidence, reason, `dup-sig-${groupSeq}`);
+      }
+    }
+
+    duplicateGroups.sort((a, b) => {
+      if (a.confidence !== b.confidence) return a.confidence === 'alta' ? -1 : 1;
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      return b.extraBs - a.extraBs;
+    });
+
+    incompleteDocs.sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      if (a.detailStatus !== b.detailStatus) return a.detailStatus === 'empty' ? -1 : 1;
+      return b.horaMs - a.horaMs;
+    });
+
+    excludedDocs.sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      return b.horaMs - a.horaMs;
+    });
+
+    const stripRaw = (d) => {
+      const { rawLines: _rl, horaMs: _hm, ...rest } = d;
+      const susp = suspectedMap.get(d.key);
+      return {
+        ...rest,
+        isSuspectedDuplicate: Boolean(susp),
+        duplicateConfidence: susp?.confidence || undefined,
+        duplicateGroupId: susp?.groupId || undefined,
+      };
+    };
+
+    const duplicateHighCount = duplicateGroups.filter((g) => g.confidence === 'alta').length;
+    const duplicateExtraDocsCount = duplicateGroups.reduce((s, g) => s + g.extraDocsCount, 0);
+    const duplicateExtraBs = round2(duplicateGroups.reduce((s, g) => s + g.extraBs, 0));
+
+    return {
+      summary: {
+        a2DocsCount: entries.length,
+        a2FacturasCount,
+        a2NotasCount,
+        a2BaseBs: round2(a2BaseBs),
+        a2IvaBs: round2(a2IvaBs),
+        a2IgtfBs: round2(a2IgtfBs),
+        a2TotalBs: round2(a2TotalBs),
+        a2TotalUsd: round2(a2TotalUsd),
+        a2NotasBaseUsd: round2(a2NotasBaseUsd),
+        a2NotasIvaUsd: round2(a2NotasIvaUsd),
+        excludedCount,
+        excludedBs: round2(excludedBs),
+        excludedUsd: round2(excludedUsd),
+        realDocsCount: Math.max(0, entries.length - excludedCount),
+        realTotalBs: round2(a2TotalBs - excludedBs),
+        realTotalUsd: round2(a2TotalUsd - excludedUsd),
+        duplicateGroupsCount: duplicateGroups.length,
+        duplicateHighCount,
+        duplicateExtraDocsCount,
+        duplicateExtraBs,
+        emptyDetailCount,
+        emptyDetailBs: round2(emptyDetailBs),
+        partialDetailCount,
+        partialDetailMissingBs: round2(partialDetailMissingBs),
+        missingDetailTotalBs: round2(emptyDetailBs + partialDetailMissingBs),
+      },
+      duplicateGroups,
+      incompleteDocs: incompleteDocs.map(stripRaw),
+      excludedDocs: excludedDocs.map(stripRaw),
+      suspectedMap,
     };
   }
 
@@ -634,6 +1337,101 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
 
     const byCode = new Map();
     const useDocsSource = (filterClient || filterEntity) && salesDocsMap.size > 0;
+    const ensureAcc = (code) => {
+      let acc = byCode.get(code);
+      if (!acc) {
+        acc = {
+          caja: 0,
+          nota: 0,
+          cajaBaseBs: 0,
+          cajaIvaBs: 0,
+          cajaBs: 0,
+          cajaUsd: 0,
+          cajaIvaUsd: 0,
+          notaBaseUsd: 0,
+          notaIvaUsd: 0,
+          notaBaseBs: 0,
+          notaIvaBs: 0,
+          hasDayRate: false,
+        };
+        byCode.set(code, acc);
+      }
+      return acc;
+    };
+
+    const addLineToAcc = (doc, line, sign = 1) => {
+      const code = line[0];
+      const qty = Number(line[1]) || 0;
+      if (!code || qty <= 0) return;
+
+      const isNota = doc.channel === 'nota';
+      const isV3 = Number(doc.v) >= 3;
+      const currency = resolveDocCurrency(doc);
+      const docRate = resolveRateForDate(doc.date, doc.exchangeRate);
+      const prod = resolveProductInfo(code);
+      const fallbackUsd = isNota ? Number(prod?.cost) || 0 : Number(prod?.salePriceBase ?? prod?.salePrice) || 0;
+      const unitBaseRaw = Number(line[2]) > 0 ? Number(line[2]) : 0;
+      const hasTupleTax = line.length >= 5;
+      const unitIvaRaw = hasTupleTax && Number(line[3]) > 0 ? Number(line[3]) : 0;
+      const taxPct = hasTupleTax
+        ? Number(line[4]) || 0
+        : isV3
+          ? 0
+          : prod && prod.isExempt === false
+            ? Number(prod.taxRate) || 0
+            : 0;
+      const acc = ensureAcc(code);
+
+      if (currency === 'USD') {
+        const uBaseUsd = unitBaseRaw > 0 ? unitBaseRaw : fallbackUsd;
+        const uIvaUsd =
+          unitIvaRaw > 0 ? unitIvaRaw : !hasTupleTax && !isV3 && taxPct > 0 ? uBaseUsd * (taxPct / 100) : 0;
+        const baseUsd = qty * uBaseUsd;
+        const ivaUsd = qty * uIvaUsd;
+        const baseBs = docRate > 0 ? baseUsd * docRate : 0;
+        const ivaBs = docRate > 0 ? ivaUsd * docRate : 0;
+
+        if (isNota) {
+          acc.nota += sign * qty;
+          acc.notaBaseUsd += sign * baseUsd;
+          acc.notaIvaUsd += sign * ivaUsd;
+          acc.notaBaseBs += sign * baseBs;
+          acc.notaIvaBs += sign * ivaBs;
+        } else {
+          acc.caja += sign * qty;
+          acc.cajaUsd += sign * (baseUsd + ivaUsd);
+          acc.cajaIvaUsd += sign * ivaUsd;
+          acc.cajaBaseBs += sign * baseBs;
+          acc.cajaIvaBs += sign * ivaBs;
+          acc.cajaBs += sign * (baseBs + ivaBs);
+        }
+        if (docRate > 0) acc.hasDayRate = true;
+      } else {
+        const uBaseBs = unitBaseRaw > 0 ? unitBaseRaw : docRate > 0 ? fallbackUsd * docRate : 0;
+        const uIvaBs =
+          unitIvaRaw > 0 ? unitIvaRaw : !hasTupleTax && !isV3 && taxPct > 0 ? uBaseBs * (taxPct / 100) : 0;
+        const baseBs = qty * uBaseBs;
+        const ivaBs = qty * uIvaBs;
+        const baseUsd = docRate > 0 ? baseBs / docRate : qty * fallbackUsd;
+        const ivaUsd = docRate > 0 ? ivaBs / docRate : 0;
+
+        if (isNota) {
+          acc.nota += sign * qty;
+          acc.notaBaseBs += sign * baseBs;
+          acc.notaIvaBs += sign * ivaBs;
+          acc.notaBaseUsd += sign * baseUsd;
+          acc.notaIvaUsd += sign * ivaUsd;
+        } else {
+          acc.caja += sign * qty;
+          acc.cajaBaseBs += sign * baseBs;
+          acc.cajaIvaBs += sign * ivaBs;
+          acc.cajaBs += sign * (baseBs + ivaBs);
+          acc.cajaUsd += sign * (baseUsd + ivaUsd);
+          acc.cajaIvaUsd += sign * ivaUsd;
+        }
+        if (baseBs > 0 || docRate > 0) acc.hasDayRate = true;
+      }
+    };
 
     if (useDocsSource) {
       const entityMap = filterEntity ? getEntityTypesMap() : null;
@@ -642,52 +1440,14 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         if (maxD && doc.date > maxD) continue;
         if (channel === 'caja' && doc.channel !== 'caja') continue;
         if (channel === 'nota' && doc.channel !== 'nota') continue;
+        if (getDocExclusion(doc.key)) continue;
         const normClient = normalizeText(doc.clientName);
         if (filterClient && normClient !== filterClient) continue;
         if (entityMap && entityMap.get(normClient) !== filterEntity) continue;
 
-        const isNota = doc.channel === 'nota';
-        const currency = resolveDocCurrency(doc);
-        const docRate = resolveRateForDate(doc.date, doc.exchangeRate);
-        for (let i = 0; i < doc.lines.length; i += 1) {
-          const line = doc.lines[i];
-          const code = line[0];
-          const qty = Number(line[1]) || 0;
-          const rawPrice = Number(line[2]) > 0 ? Number(line[2]) : 0;
-          if (!code || qty <= 0) continue;
-          let acc = byCode.get(code);
-          if (!acc) {
-            acc = { caja: 0, nota: 0, cajaUsd: 0, notaUsd: 0, estBs: 0, hasDayRate: false };
-            byCode.set(code, acc);
-          }
-
-          const prod = resolveProductInfo(code);
-          const fallbackUsd = isNota ? Number(prod?.cost) || 0 : Number(prod?.salePrice) || 0;
-          let lineUsd = 0;
-          let lineBs = 0;
-          if (currency === 'USD') {
-            const uUsd = rawPrice > 0 ? rawPrice : fallbackUsd;
-            lineUsd = qty * uUsd;
-            lineBs = docRate > 0 ? lineUsd * docRate : 0;
-          } else {
-            const uBs = rawPrice > 0 ? rawPrice : docRate > 0 ? fallbackUsd * docRate : 0;
-            lineBs = qty * uBs;
-            lineUsd = docRate > 0 ? lineBs / docRate : qty * fallbackUsd;
-          }
-
-          if (isNota) {
-            acc.nota += qty;
-            acc.notaUsd += lineUsd;
-          } else {
-            acc.caja += qty;
-            acc.cajaUsd += lineUsd;
-          }
-          if (lineBs > 0) {
-            acc.estBs += lineBs;
-            acc.hasDayRate = true;
-          } else if (docRate > 0) {
-            acc.hasDayRate = true;
-          }
+        const lines = Array.isArray(doc.lines) ? doc.lines : [];
+        for (let i = 0; i < lines.length; i += 1) {
+          addLineToAcc(doc, lines[i], 1);
         }
       }
     } else {
@@ -698,39 +1458,115 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         if (maxD && day > maxD) continue;
 
         const dayRate = resolveRateForDate(day, 0);
+        const manualRate = hasManualRateForDate(day) ? Number(state.exchangeRates[day]) : 0;
         const dayMap = salesData.byDay[day];
         if (!dayMap) continue;
         const codes = Object.keys(dayMap);
         for (let j = 0; j < codes.length; j += 1) {
           const code = codes[j];
-          const pair = dayMap[code];
-          if (!Array.isArray(pair)) continue;
-          const caja = channel === 'nota' ? 0 : Number(pair[0]) || 0;
-          const nota = channel === 'caja' ? 0 : Number(pair[1]) || 0;
-          const effQtyDay = caja + nota;
-          if (effQtyDay <= 0) continue;
-          let acc = byCode.get(code);
-          if (!acc) {
-            acc = { caja: 0, nota: 0, cajaUsd: 0, notaUsd: 0, estBs: 0, hasDayRate: false };
-            byCode.set(code, acc);
-          }
+          const arr = dayMap[code];
+          if (!Array.isArray(arr)) continue;
+          const caja = channel === 'nota' ? 0 : Number(arr[0]) || 0;
+          const nota = channel === 'caja' ? 0 : Number(arr[1]) || 0;
+          if (caja + nota <= 0) continue;
 
+          const acc = ensureAcc(code);
           const prod = resolveProductInfo(code);
-          const rawCajaUsd = pair.length >= 4 && Number(pair[2]) > 0 ? Number(pair[2]) : 0;
-          const rawNotaUsd = pair.length >= 4 && Number(pair[3]) > 0 ? Number(pair[3]) : 0;
-          const dayCajaUsd =
-            caja > 0 ? (rawCajaUsd > 0 ? rawCajaUsd : caja * (Number(prod?.salePrice) || 0)) : 0;
-          const dayNotaUsd =
-            nota > 0 ? (rawNotaUsd > 0 ? rawNotaUsd : nota * (Number(prod?.cost) || 0)) : 0;
+          const isV3 = arr.length >= 11;
 
-          acc.caja += caja;
-          acc.nota += nota;
-          acc.cajaUsd += dayCajaUsd;
-          acc.notaUsd += dayNotaUsd;
-          if (dayRate > 0) {
-            acc.estBs += (dayCajaUsd + dayNotaUsd) * dayRate;
-            acc.hasDayRate = true;
+          if (caja > 0) {
+            acc.caja += caja;
+            if (isV3) {
+              // Bs reales nativos de Caja NUNCA cambian aunque se edite la tasa manual
+              const cTotalBs = Number(arr[4]) || 0;
+              const cBaseBs = Number(arr[5]) || 0;
+              const cIvaBs = Number(arr[6]) || 0;
+              const cTotalUsd =
+                manualRate > 0 && cTotalBs > 0
+                  ? cTotalBs / manualRate
+                  : Number(arr[2]) > 0
+                    ? Number(arr[2])
+                    : dayRate > 0 && cTotalBs > 0
+                      ? cTotalBs / dayRate
+                      : 0;
+              const cIvaUsd =
+                manualRate > 0 && cIvaBs > 0
+                  ? cIvaBs / manualRate
+                  : Number(arr[10]) > 0
+                    ? Number(arr[10])
+                    : dayRate > 0 && cIvaBs > 0
+                      ? cIvaBs / dayRate
+                      : 0;
+              acc.cajaBs += cTotalBs;
+              acc.cajaBaseBs += cBaseBs;
+              acc.cajaIvaBs += cIvaBs;
+              acc.cajaUsd += cTotalUsd;
+              acc.cajaIvaUsd += cIvaUsd;
+              if (cTotalBs > 0 || dayRate > 0) acc.hasDayRate = true;
+            } else {
+              const rawCajaUsd = arr.length >= 4 && Number(arr[2]) > 0 ? Number(arr[2]) : 0;
+              const dayCajaUsd = rawCajaUsd > 0 ? rawCajaUsd : caja * (Number(prod?.salePrice) || 0);
+              acc.cajaUsd += dayCajaUsd;
+              if (dayRate > 0) {
+                acc.cajaBs += dayCajaUsd * dayRate;
+                acc.cajaBaseBs += dayCajaUsd * dayRate;
+                acc.hasDayRate = true;
+              }
+            }
           }
+
+          if (nota > 0) {
+            acc.nota += nota;
+            if (isV3) {
+              // USD base SIN IVA de Notas NUNCA cambia al editar la tasa; IVA queda desglosado aparte
+              const nBaseUsd = Number(arr[3]) || 0;
+              const nIvaUsd = Number(arr[8]) || 0;
+              const nBaseBs =
+                manualRate > 0 && nBaseUsd > 0
+                  ? nBaseUsd * manualRate
+                  : Number(arr[7]) > 0
+                    ? Number(arr[7])
+                    : dayRate > 0
+                      ? nBaseUsd * dayRate
+                      : 0;
+              const nIvaBs =
+                manualRate > 0 && nIvaUsd > 0
+                  ? nIvaUsd * manualRate
+                  : Number(arr[9]) > 0
+                    ? Number(arr[9])
+                    : dayRate > 0
+                      ? nIvaUsd * dayRate
+                      : 0;
+              acc.notaBaseUsd += nBaseUsd;
+              acc.notaIvaUsd += nIvaUsd;
+              acc.notaBaseBs += nBaseBs;
+              acc.notaIvaBs += nIvaBs;
+              if (nBaseBs > 0 || dayRate > 0) acc.hasDayRate = true;
+            } else {
+              const rawNotaUsd = arr.length >= 4 && Number(arr[3]) > 0 ? Number(arr[3]) : 0;
+              const dayNotaUsd = rawNotaUsd > 0 ? rawNotaUsd : nota * (Number(prod?.cost) || 0);
+              acc.notaBaseUsd += dayNotaUsd;
+              if (dayRate > 0) {
+                acc.notaBaseBs += dayNotaUsd * dayRate;
+                acc.hasDayRate = true;
+              }
+            }
+          }
+        }
+      }
+
+      // Restar lineas de documentos excluidos del cierre en este rango
+      const exclKeys = state.excludedSalesDocs ? Object.keys(state.excludedSalesDocs) : [];
+      for (let i = 0; i < exclKeys.length; i += 1) {
+        const doc = salesDocsMap.get(exclKeys[i]);
+        if (!doc) continue;
+        if (minD && doc.date < minD) continue;
+        if (maxD && doc.date > maxD) continue;
+        if (channel === 'caja' && doc.channel !== 'caja') continue;
+        if (channel === 'nota' && doc.channel !== 'nota') continue;
+        const lines = Array.isArray(doc.lines) ? doc.lines : [];
+        for (let j = 0; j < lines.length; j += 1) {
+          addLineToAcc(doc, lines[j], -1);
         }
       }
     }
@@ -739,14 +1575,21 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     let totalCaja = 0;
     let totalNota = 0;
     let totalQtySum = 0;
+    let totalCajaBaseBs = 0;
+    let totalCajaIvaBs = 0;
+    let totalCajaBs = 0;
     let totalCajaUsd = 0;
-    let totalNotaUsd = 0;
+    let totalCajaIvaUsd = 0;
+    let totalNotaBaseUsd = 0;
+    let totalNotaIvaUsd = 0;
+    let totalNotaBaseBs = 0;
+    let totalNotaIvaBs = 0;
     let totalEstUsd = 0;
     let totalEstBs = 0;
 
     for (const [code, acc] of byCode.entries()) {
-      const effCaja = channel === 'nota' ? 0 : Math.round(acc.caja * 1000) / 1000;
-      const effNota = channel === 'caja' ? 0 : Math.round(acc.nota * 1000) / 1000;
+      const effCaja = channel === 'nota' ? 0 : Math.max(0, Math.round(acc.caja * 1000) / 1000);
+      const effNota = channel === 'caja' ? 0 : Math.max(0, Math.round(acc.nota * 1000) / 1000);
       const effTotal = Math.round((effCaja + effNota) * 1000) / 1000;
       if (effTotal <= 0) continue;
 
@@ -754,10 +1597,16 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       const name = prod?.name || `Producto ${code}`;
       const catCode = prod?.categoryCode || 'SIN_CAT';
       const catName = prod?.categoryName || 'SIN CATEGORIA';
+      const isExempt = prod ? prod.isExempt !== false : acc.cajaIvaBs <= 0 && acc.notaIvaUsd <= 0;
+      const taxRate = Number.isFinite(prod?.taxRate) ? Number(prod.taxRate) : isExempt ? 0 : 16;
       const salePrice = Number.isFinite(prod?.salePrice) ? round2(prod.salePrice) : 0;
       let cost = Number.isFinite(prod?.cost) ? round2(prod.cost) : 0;
-      if (cost <= 0 && effNota > 0 && acc.notaUsd > 0) {
-        cost = round2(acc.notaUsd / effNota);
+      const notaBaseUsd = Math.max(0, round2(acc.notaBaseUsd));
+      const notaIvaUsd = Math.max(0, round2(acc.notaIvaUsd));
+      const notaBaseBs = Math.max(0, round2(acc.notaBaseBs));
+      const notaIvaBs = Math.max(0, round2(acc.notaIvaBs));
+      if (cost <= 0 && effNota > 0 && notaBaseUsd > 0) {
+        cost = round2(notaBaseUsd / effNota);
       }
 
       if (filterCat && catCode !== category) continue;
@@ -774,15 +1623,28 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         if (!matched) continue;
       }
 
-      const cajaUsd = round2(acc.cajaUsd);
-      const notaUsd = round2(acc.notaUsd);
-      const estimatedUsd = round2(cajaUsd + notaUsd);
-      const estimatedBs = acc.hasDayRate ? round2(acc.estBs) : 0;
+      const cajaBaseBs = Math.max(0, round2(acc.cajaBaseBs));
+      const cajaIvaBs = Math.max(0, round2(acc.cajaIvaBs));
+      const cajaBs = Math.max(0, round2(acc.cajaBs));
+      const cajaUsd = Math.max(0, round2(acc.cajaUsd));
+      const cajaIvaUsd = Math.max(0, round2(acc.cajaIvaUsd));
+      const estimatedUsd = round2(cajaUsd + notaBaseUsd);
+      const estimatedBs = acc.hasDayRate ? round2(cajaBs + notaBaseBs) : 0;
+      const ivaBs = round2(cajaIvaBs + notaIvaBs);
+      const ivaUsd = round2(cajaIvaUsd + notaIvaUsd);
+
       totalCaja += effCaja;
       totalNota += effNota;
       totalQtySum += effTotal;
+      totalCajaBaseBs += cajaBaseBs;
+      totalCajaIvaBs += cajaIvaBs;
+      totalCajaBs += cajaBs;
       totalCajaUsd += cajaUsd;
-      totalNotaUsd += notaUsd;
+      totalCajaIvaUsd += cajaIvaUsd;
+      totalNotaBaseUsd += notaBaseUsd;
+      totalNotaIvaUsd += notaIvaUsd;
+      totalNotaBaseBs += notaBaseBs;
+      totalNotaIvaBs += notaIvaBs;
       totalEstUsd += estimatedUsd;
       totalEstBs += estimatedBs;
 
@@ -792,19 +1654,34 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         categoryCode: catCode,
         categoryName: catName,
         isVerdura: Boolean(prod?.isVerdura),
+        isExempt,
+        taxRate,
         salePrice,
         cost,
         cajaQty: effCaja,
         notaQty: effNota,
         totalQty: effTotal,
+        cajaBaseBs,
+        cajaIvaBs,
+        cajaBs,
         cajaUsd,
-        notaUsd,
+        notaUsd: notaBaseUsd,
+        notaBaseUsd,
+        notaIvaUsd,
+        notaBaseBs,
+        notaIvaBs,
+        ivaBs,
+        ivaUsd,
         estimatedUsd,
         estimatedBs,
       });
     }
 
     rows.sort((a, b) => b.totalQty - a.totalQty);
+
+    const auditSnap = !useDocsSource && !filterCat && tokens.length === 0
+      ? analyzeSalesAudit({ startDate: minD, endDate: maxD, channel }).summary
+      : analyzeSalesAudit({ startDate: minD, endDate: maxD, channel }).summary;
 
     return {
       rows,
@@ -813,10 +1690,34 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         cajaQty: Math.round(totalCaja * 1000) / 1000,
         notaQty: Math.round(totalNota * 1000) / 1000,
         totalQty: Math.round(totalQtySum * 1000) / 1000,
+        cajaBaseBs: round2(totalCajaBaseBs),
+        cajaIvaBs: round2(totalCajaIvaBs),
+        cajaBs: round2(totalCajaBs),
         cajaUsd: round2(totalCajaUsd),
-        notaUsd: round2(totalNotaUsd),
+        notaUsd: round2(totalNotaBaseUsd),
+        notaBaseUsd: round2(totalNotaBaseUsd),
+        notaIvaUsd: round2(totalNotaIvaUsd),
+        notaBaseBs: round2(totalNotaBaseBs),
+        notaIvaBs: round2(totalNotaIvaBs),
+        ivaBs: round2(totalCajaIvaBs + totalNotaIvaBs),
+        ivaUsd: round2(totalCajaIvaUsd + totalNotaIvaUsd),
         estimatedUsd: round2(totalEstUsd),
         estimatedBs: round2(totalEstBs),
+        reconciliation: {
+          a2DocsCount: auditSnap.a2DocsCount,
+          a2TotalBs: auditSnap.a2TotalBs,
+          a2IgtfBs: auditSnap.a2IgtfBs,
+          excludedCount: auditSnap.excludedCount,
+          excludedBs: auditSnap.excludedBs,
+          realDocsTotalBs: auditSnap.realTotalBs,
+          emptyDetailCount: auditSnap.emptyDetailCount,
+          emptyDetailBs: auditSnap.emptyDetailBs,
+          partialDetailCount: auditSnap.partialDetailCount,
+          partialDetailMissingBs: auditSnap.partialDetailMissingBs,
+          missingDetailTotalBs: auditSnap.missingDetailTotalBs,
+          duplicateGroupsCount: auditSnap.duplicateGroupsCount,
+          duplicateHighCount: auditSnap.duplicateHighCount,
+        },
       },
     };
   }
@@ -1626,12 +2527,645 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     return res.json(list);
   });
 
+  app.get('/api/sales/audit', (req, res) => {
+    const startDate = String(req.query.startDate || '').trim();
+    const endDate = String(req.query.endDate || '').trim();
+    const channel = ['caja', 'nota', 'all'].includes(String(req.query.channel || 'all'))
+      ? String(req.query.channel || 'all')
+      : 'all';
+    const audit = analyzeSalesAudit({ startDate, endDate, channel });
+    return res.json({
+      summary: audit.summary,
+      duplicateGroups: audit.duplicateGroups,
+      incompleteDocs: audit.incompleteDocs,
+      excludedDocs: audit.excludedDocs,
+    });
+  });
+
+  // =========================================================================
+  // CUADRE DE CAJAS, CORTES X / CIERRES Z Y CONCILIADOR DE TICKETS DE PUNTOS
+  // =========================================================================
+  function getPaymentMethodMeta(key) {
+    const defaults = {
+      efectivo_bs: { key: 'efectivo_bs', label: 'Efectivo (Bs.)', currency: 'BS', isCustom: false, code: 0 },
+      debito: { key: 'debito', label: 'Tarjeta de Débito (Punto)', currency: 'BS', isCustom: false, code: 2 },
+      transferencia: { key: 'transferencia', label: 'Transferencia / Pago Móvil', currency: 'BS', isCustom: false, code: 8 },
+      credito: { key: 'credito', label: 'Tarjeta de Crédito', currency: 'BS', isCustom: false, code: 3 },
+      cheque: { key: 'cheque', label: 'Cheque', currency: 'BS', isCustom: false, code: 1 },
+    };
+    const found = registerClosuresData.paymentCatalog.find((m) => m && m.key === key) || defaults[key];
+    const base = found || {
+      key,
+      label: key.startsWith('custom_') ? `Forma Pago #${key.slice(7)}` : key,
+      currency: 'BS',
+      isCustom: key.startsWith('custom_'),
+      code: Number(key.replace(/\D+/g, '')) || 0,
+    };
+    const customLabel = state.paymentMethodLabels && state.paymentMethodLabels[key];
+    return {
+      ...base,
+      label: typeof customLabel === 'string' && customLabel.trim() ? customLabel.trim() : base.label,
+    };
+  }
+
+  function resolveUserDisplay(userRaw, userCode) {
+    const users = registerClosuresData.a2Users || {};
+    if (userRaw && users[userRaw]) return users[userRaw];
+    if (userCode && users[String(userCode)]) return users[String(userCode)];
+    if (userRaw) {
+      const m = String(userRaw).match(/^(\d+)/);
+      if (m && users[m[1]]) return `${users[m[1]]} (${userRaw})`;
+      return userRaw;
+    }
+    return userCode ? `Cajero #${userCode}` : 'Sin cajero';
+  }
+
+  function buildRegisterClosuresForDate(targetDate, mode = 'all') {
+    const dateSet = new Set();
+    for (let i = 0; i < registerClosuresData.closures.length; i += 1) {
+      const c = registerClosuresData.closures[i];
+      if (c && c.date) dateSet.add(c.date);
+    }
+    for (const doc of salesDocsMap.values()) {
+      if (doc && doc.channel === 'caja' && doc.date) dateSet.add(doc.date);
+    }
+    const availableDates = Array.from(dateSet).sort((a, b) => b.localeCompare(a));
+    const effectiveDate =
+      targetDate && /^\d{4}-\d{2}-\d{2}$/.test(targetDate)
+        ? targetDate
+        : availableDates[0] || '';
+    const exchangeRate = effectiveDate ? resolveRateForDate(effectiveDate, 0) : 0;
+
+    // Recolectar todas las facturas de caja de la fecha
+    const cajaDocsDay = [];
+    let dayHasAnyPayBlob = false;
+    for (const doc of salesDocsMap.values()) {
+      if (!doc || doc.channel !== 'caja' || doc.date !== effectiveDate) continue;
+      if (Array.isArray(doc.pays) && doc.pays.length > 0) dayHasAnyPayBlob = true;
+      cajaDocsDay.push(doc);
+    }
+
+    const officialClosuresDay = registerClosuresData.closures.filter(
+      (c) => c && c.date === effectiveDate
+    );
+
+    const parseDocInt = (docNumber) => {
+      const digits = String(docNumber || '').replace(/\D+/g, '');
+      const n = Number.parseInt(digits, 10);
+      return Number.isFinite(n) ? n : 0;
+    };
+
+    const rawClosures = [...officialClosuresDay];
+    const coveredByZ = new Set();
+    for (let i = 0; i < officialClosuresDay.length; i += 1) {
+      const c = officialClosuresDay[i];
+      if (c.type === 'Z' || c.type === 'X') {
+        coveredByZ.add(normalizeText(c.machineName));
+      }
+    }
+
+    // Cajas con facturas del dia que NO tienen cierre oficial -> Corte EN VIVO automatico
+    const liveByMachine = new Map();
+    for (let i = 0; i < cajaDocsDay.length; i += 1) {
+      const doc = cajaDocsDay[i];
+      if (getDocExclusion(doc.key)) continue;
+      const mNorm = normalizeText(doc.machineName || doc.serie || 'SIN CAJA');
+      if (coveredByZ.has(mNorm)) continue;
+      if (!liveByMachine.has(mNorm)) {
+        liveByMachine.set(mNorm, {
+          machineName: doc.machineName || doc.serie || 'SIN CAJA',
+          docs: [],
+        });
+      }
+      liveByMachine.get(mNorm).docs.push(doc);
+    }
+
+    for (const grp of liveByMachine.values()) {
+      const sorted = [...grp.docs].sort((a, b) => (Number(a.horaMs) || 0) - (Number(b.horaMs) || 0));
+      const nums = sorted.map((d) => parseDocInt(d.docNumber)).filter((n) => n > 0);
+      const docStart = nums.length > 0 ? Math.min(...nums) : 0;
+      const docEnd = nums.length > 0 ? Math.max(...nums) : 0;
+      const firstDoc = sorted[0];
+      const lastDoc = sorted[sorted.length - 1];
+      let bruto = 0;
+      let iva = 0;
+      let igtf = 0;
+      for (let i = 0; i < sorted.length; i += 1) {
+        const d = sorted[i];
+        bruto += Number(d.totalBruto) || 0;
+        iva += Number(d.ivaAmount) || 0;
+        igtf += Number(d.igtfAmount) || 0;
+      }
+      rawClosures.push({
+        key: `${effectiveDate}|${grp.machineName}|LIVE|${docStart}-${docEnd}|0`,
+        date: effectiveDate,
+        endDate: effectiveDate,
+        machineName: grp.machineName,
+        userRaw: '',
+        userCode: firstDoc?.userCode || 0,
+        type: 'LIVE',
+        startTime: firstDoc?.timeStr || '',
+        endTime: lastDoc?.timeStr || '',
+        startMs: Number(firstDoc?.horaMs) || 0,
+        endMs: Number(lastDoc?.horaMs) || 0,
+        docStart,
+        docEnd,
+        cierreFiscal: 0,
+        numFacturas: sorted.length,
+        numDevoluciones: 0,
+        bruto: round2(bruto),
+        gravable: 0,
+        exento: 0,
+        iva: round2(iva),
+        totalNeto: round2(bruto + iva + igtf),
+        efectivo: 0,
+        cheque: 0,
+        tDebito: 0,
+        tCredito: 0,
+        otrosCesta: 0,
+        hasXCopy: false,
+      });
+    }
+
+    const closuresBuilt = [];
+    const internalTicketsMap = new Map();
+
+    for (let i = 0; i < rawClosures.length; i += 1) {
+      const cl = rawClosures[i];
+      if (mode !== 'all' && cl.type !== mode) continue;
+
+      const mNorm = normalizeText(cl.machineName);
+      let matchedDocs = [];
+      let excludedDocsCount = 0;
+
+      for (let j = 0; j < cajaDocsDay.length; j += 1) {
+        const doc = cajaDocsDay[j];
+        const dmNorm = normalizeText(doc.machineName || doc.serie || 'SIN CAJA');
+        const num = parseDocInt(doc.docNumber);
+        const inRange = cl.docStart > 0 && cl.docEnd >= cl.docStart
+          ? num >= cl.docStart && num <= cl.docEnd
+          : true;
+        if (dmNorm === mNorm && inRange) {
+          if (getDocExclusion(doc.key)) {
+            excludedDocsCount += 1;
+            continue;
+          }
+          matchedDocs.push(doc);
+        }
+      }
+
+      // Fallback si el nombre del equipo cambio pero el rango de correlativo coincide exacto
+      if (matchedDocs.length === 0 && cl.docStart > 0 && cl.docEnd >= cl.docStart) {
+        for (let j = 0; j < cajaDocsDay.length; j += 1) {
+          const doc = cajaDocsDay[j];
+          const num = parseDocInt(doc.docNumber);
+          if (num >= cl.docStart && num <= cl.docEnd) {
+            if (getDocExclusion(doc.key)) {
+              excludedDocsCount += 1;
+              continue;
+            }
+            matchedDocs.push(doc);
+          }
+        }
+      }
+
+      let docsBruto = 0;
+      let docsIva = 0;
+      let docsIgtf = 0;
+      let docsNeto = 0;
+      let docsVueltoBs = 0;
+      let closureHasPays = false;
+      const methodMap = new Map();
+      const ticketsList = [];
+
+      const ensureMethod = (methodKey) => {
+        if (!methodMap.has(methodKey)) {
+          const meta = getPaymentMethodMeta(methodKey);
+          methodMap.set(methodKey, {
+            key: methodKey,
+            label: meta.label,
+            currency: meta.currency,
+            isCustom: meta.isCustom,
+            count: 0,
+            systemBs: 0,
+            systemUsd: 0,
+            igtfBs: 0,
+            igtfUsd: 0,
+            vueltoBs: 0,
+            bankCodes: new Set(),
+            hasTicketDetail: false,
+          });
+        }
+        return methodMap.get(methodKey);
+      };
+
+      for (let j = 0; j < matchedDocs.length; j += 1) {
+        const doc = matchedDocs[j];
+        docsBruto += Number(doc.totalBruto) || 0;
+        docsIva += Number(doc.ivaAmount) || 0;
+        docsIgtf += Number(doc.igtfAmount) || 0;
+        docsNeto += Number(doc.totalNeto) || 0;
+        docsVueltoBs += Number(doc.vuelto) || 0;
+
+        if (Array.isArray(doc.pays) && doc.pays.length > 0) {
+          closureHasPays = true;
+          for (let pIdx = 0; pIdx < doc.pays.length; pIdx += 1) {
+            const p = doc.pays[pIdx];
+            const methodKey = p[0];
+            const amtBs = Number(p[1]) || 0;
+            const amtUsd = Number(p[2]) || 0;
+            const igtfBs = Number(p[3]) || 0;
+            const igtfUsd = Number(p[4]) || 0;
+            const bankCode = String(p[5] || '').trim();
+            const m = ensureMethod(methodKey);
+            m.count += 1;
+            m.systemBs += amtBs;
+            m.systemUsd += amtUsd;
+            m.igtfBs += igtfBs;
+            m.igtfUsd += igtfUsd;
+            m.hasTicketDetail = true;
+            if (bankCode) m.bankCodes.add(bankCode);
+
+            const physicalAmount = m.currency === 'USD' ? round2(amtUsd + igtfUsd) : round2(amtBs);
+            ticketsList.push({
+              id: `${doc.key}-${pIdx}`,
+              docKey: doc.key,
+              docNumber: doc.docNumber,
+              timeStr: doc.timeStr || '',
+              clientName: doc.clientName || 'CONSUMIDOR FINAL',
+              methodKey,
+              methodLabel: m.label,
+              bankCode,
+              bankName: (bankCode && registerClosuresData.banks[bankCode]) || '',
+              currency: m.currency,
+              amountBs: round2(amtBs),
+              amountUsd: round2(amtUsd),
+              igtfBs: round2(igtfBs),
+              igtfUsd: round2(igtfUsd),
+              physicalAmount,
+            });
+          }
+        }
+      }
+
+      if (closureHasPays) {
+        if (methodMap.has('efectivo_bs') && docsVueltoBs > 0) {
+          const ef = methodMap.get('efectivo_bs');
+          ef.vueltoBs = round2(docsVueltoBs);
+          ef.systemBs = Math.max(0, ef.systemBs - docsVueltoBs);
+        }
+      } else if (cl.type !== 'LIVE') {
+        // Fallback: usar columnas agregadas de SCierresCaja.dat cuando no hay .blb
+        const addAgg = (key, amt) => {
+          if (amt <= 0) return;
+          const m = ensureMethod(key);
+          m.count = 0;
+          m.systemBs = round2(amt);
+          m.hasTicketDetail = false;
+        };
+        addAgg('efectivo_bs', Number(cl.efectivo) || 0);
+        addAgg('debito', Number(cl.tDebito) || 0);
+        addAgg('credito', Number(cl.tCredito) || 0);
+        addAgg('cheque', Number(cl.cheque) || 0);
+        addAgg('transferencia', Number(cl.otrosCesta) || 0);
+      }
+
+      internalTicketsMap.set(cl.key, ticketsList);
+
+      const recon =
+        state.registerReconciliations && state.registerReconciliations[cl.key]
+          ? state.registerReconciliations[cl.key]
+          : null;
+      const countedByMethod = (recon && recon.countedByMethod) || {};
+      const ticketsByMethod = (recon && recon.ticketsByMethod) || {};
+
+      let hasAnyCounted = false;
+      let totalExpectedBs = 0;
+      let totalCountedBs = 0;
+      let totalDiffBs = 0;
+
+      const methodOrder = ['efectivo_bs', 'debito', 'transferencia', 'custom_2', 'custom_3', 'credito', 'custom_4', 'custom_1', 'custom_5', 'custom_6', 'cheque'];
+      const methods = Array.from(methodMap.values())
+        .sort((a, b) => {
+          const ia = methodOrder.indexOf(a.key);
+          const ib = methodOrder.indexOf(b.key);
+          if (ia >= 0 && ib >= 0) return ia - ib;
+          if (ia >= 0) return -1;
+          if (ib >= 0) return 1;
+          return b.systemBs - a.systemBs;
+        })
+        .map((m) => {
+          const expectedNative = m.currency === 'USD' ? round2(m.systemUsd + m.igtfUsd) : round2(m.systemBs);
+          const expectedBs = round2(m.systemBs + (m.currency === 'USD' ? m.igtfBs : 0));
+          const rawCounted = countedByMethod[m.key];
+          const isCounted = rawCounted !== undefined && rawCounted !== null && rawCounted !== '' && Number.isFinite(Number(rawCounted));
+          const countedNative = isCounted ? round2(Number(rawCounted)) : null;
+          const diffNative = isCounted ? round2(countedNative - expectedNative) : 0;
+          const countedBs = isCounted
+            ? m.currency === 'USD' && exchangeRate > 0
+              ? round2(countedNative * exchangeRate)
+              : countedNative
+            : 0;
+          const diffBs = isCounted
+            ? m.currency === 'USD' && exchangeRate > 0
+              ? round2(diffNative * exchangeRate)
+              : diffNative
+            : 0;
+
+          if (isCounted) {
+            hasAnyCounted = true;
+            totalCountedBs += countedBs;
+            totalDiffBs += diffBs;
+          }
+          totalExpectedBs += expectedBs;
+
+          const manualTks = Array.isArray(ticketsByMethod[m.key]) ? ticketsByMethod[m.key] : [];
+          const manualTksSum = round2(manualTks.reduce((acc, t) => acc + (Number(t?.amount) || 0), 0));
+          const bankNames = Array.from(m.bankCodes)
+            .map((bc) => registerClosuresData.banks[bc] || `Banco ${bc}`)
+            .filter(Boolean);
+
+          return {
+            key: m.key,
+            label: m.label,
+            currency: m.currency,
+            isCustom: m.isCustom,
+            count: m.count,
+            systemBs: round2(m.systemBs),
+            systemUsd: round2(m.systemUsd),
+            igtfBs: round2(m.igtfBs),
+            igtfUsd: round2(m.igtfUsd),
+            vueltoBs: round2(m.vueltoBs),
+            expectedNative,
+            expectedBs,
+            bankNames,
+            hasTicketDetail: m.hasTicketDetail,
+            countedNative,
+            diffNative,
+            countedBs,
+            diffBs,
+            ticketsCount: manualTks.length,
+            ticketsSum: manualTksSum,
+          };
+        });
+
+      const systemTotalBs =
+        cl.type === 'LIVE'
+          ? round2(docsNeto + docsIgtf)
+          : totalExpectedBs > 0 && closureHasPays
+            ? round2(totalExpectedBs)
+            : round2(cl.bruto + cl.iva + docsIgtf);
+
+      const status = !hasAnyCounted ? 'pending' : Math.abs(totalDiffBs) <= 1.0 ? 'balanced' : 'diff';
+
+      closuresBuilt.push({
+        key: cl.key,
+        date: cl.date,
+        machineName: cl.machineName,
+        userRaw: cl.userRaw || '',
+        userName: resolveUserDisplay(cl.userRaw, cl.userCode || matchedDocs[0]?.userCode || 0),
+        type: cl.type,
+        startTime: cl.startTime || '',
+        endTime: cl.endTime || '',
+        docStart: cl.docStart || 0,
+        docEnd: cl.docEnd || 0,
+        cierreFiscal: cl.cierreFiscal || 0,
+        invoicesCount: matchedDocs.length || cl.numFacturas || 0,
+        officialInvoicesCount: cl.numFacturas || matchedDocs.length || 0,
+        excludedDocsCount,
+        brutoBs: round2(cl.bruto || docsBruto),
+        ivaBs: round2(cl.iva || docsIva),
+        igtfBs: round2(docsIgtf),
+        systemTotalBs,
+        totalExpectedBs: round2(totalExpectedBs),
+        totalCountedBs: round2(totalCountedBs),
+        totalDiffBs: round2(totalDiffBs),
+        hasAnyCounted,
+        hasPaymentDetail: closureHasPays,
+        status,
+        methods,
+        reconciliation: recon || null,
+      });
+    }
+
+    closuresBuilt.sort((a, b) => {
+      const mCmp = String(a.machineName || '').localeCompare(String(b.machineName || ''), 'es');
+      if (mCmp !== 0) return mCmp;
+      return String(a.startTime || '').localeCompare(String(b.startTime || ''));
+    });
+
+    const summary = {
+      closuresCount: closuresBuilt.length,
+      zCount: closuresBuilt.filter((c) => c.type === 'Z').length,
+      xCount: closuresBuilt.filter((c) => c.type === 'X').length,
+      liveCount: closuresBuilt.filter((c) => c.type === 'LIVE').length,
+      balancedCount: closuresBuilt.filter((c) => c.status === 'balanced').length,
+      diffCount: closuresBuilt.filter((c) => c.status === 'diff').length,
+      pendingCount: closuresBuilt.filter((c) => c.status === 'pending').length,
+      totalInvoices: closuresBuilt.reduce((acc, c) => acc + c.invoicesCount, 0),
+      totalSystemBs: round2(closuresBuilt.reduce((acc, c) => acc + c.systemTotalBs, 0)),
+      totalCountedBs: round2(closuresBuilt.reduce((acc, c) => acc + c.totalCountedBs, 0)),
+      totalDiffBs: round2(closuresBuilt.reduce((acc, c) => acc + c.totalDiffBs, 0)),
+    };
+
+    return {
+      date: effectiveDate,
+      availableDates,
+      exchangeRate,
+      hasPaymentBlobs: Boolean(registerClosuresData.hasPaymentBlobs || dayHasAnyPayBlob),
+      hasClosuresTable: officialClosuresDay.length > 0,
+      paymentMethodLabels: state.paymentMethodLabels || {},
+      summary,
+      closures: closuresBuilt,
+      internalTicketsMap,
+    };
+  }
+
+  app.get('/api/registers/closures', (req, res) => {
+    const targetDate = String(req.query.date || '').trim();
+    const rawMode = String(req.query.mode || 'all').trim();
+    const mode = ['all', 'Z', 'X', 'LIVE'].includes(rawMode) ? rawMode : 'all';
+    const built = buildRegisterClosuresForDate(targetDate, mode);
+    const { internalTicketsMap: _omit, ...payload } = built;
+    return res.json(payload);
+  });
+
+  app.get('/api/registers/closures/:key/tickets', (req, res) => {
+    const key = String(req.params.key || '');
+    const rawMethods = String(req.query.methods || 'all').trim();
+    const datePart = key.split('|')[0] || '';
+    const built = buildRegisterClosuresForDate(datePart, 'all');
+    const closure = built.closures.find((c) => c.key === key);
+    if (!closure) {
+      return res.status(404).json({ error: 'Cierre de caja no encontrado.' });
+    }
+    const allTickets = built.internalTicketsMap.get(key) || [];
+    const selectedMethods =
+      !rawMethods || rawMethods === 'all'
+        ? closure.methods.filter((m) => m.hasTicketDetail).map((m) => m.key)
+        : rawMethods
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+    const selectedSet = new Set(selectedMethods);
+    const systemPayments = allTickets
+      .filter((t) => selectedSet.has(t.methodKey))
+      .sort((a, b) => String(a.timeStr || '').localeCompare(String(b.timeStr || '')) || String(a.docNumber).localeCompare(String(b.docNumber)));
+
+    const recon = state.registerReconciliations && state.registerReconciliations[key];
+    const ticketsByMethod = (recon && recon.ticketsByMethod) || {};
+    const manualTickets = [];
+    for (let i = 0; i < selectedMethods.length; i += 1) {
+      const mk = selectedMethods[i];
+      const list = ticketsByMethod[mk];
+      if (!Array.isArray(list)) continue;
+      for (let j = 0; j < list.length; j += 1) {
+        manualTickets.push({ ...list[j], methodKey: mk });
+      }
+    }
+
+    return res.json({
+      closure,
+      selectedMethods,
+      systemPayments,
+      manualTickets,
+      exchangeRate: built.exchangeRate,
+    });
+  });
+
+  app.put('/api/registers/reconciliations/:key', (req, res) => {
+    const key = String(req.params.key || '').trim();
+    if (!key) {
+      return res.status(400).json({ error: 'Clave de cierre inválida.' });
+    }
+    const { countedByMethod, ticketsByMethod, notes, updatedBy } = req.body || {};
+    if (!state.registerReconciliations) state.registerReconciliations = {};
+    const prev = state.registerReconciliations[key] || {};
+    const rec = {
+      key,
+      countedByMethod:
+        countedByMethod && typeof countedByMethod === 'object'
+          ? countedByMethod
+          : prev.countedByMethod || {},
+      ticketsByMethod:
+        ticketsByMethod && typeof ticketsByMethod === 'object'
+          ? ticketsByMethod
+          : prev.ticketsByMethod || {},
+      notes: typeof notes === 'string' ? notes : prev.notes || '',
+      updatedBy: typeof updatedBy === 'string' && updatedBy.trim() ? updatedBy.trim() : prev.updatedBy || 'Usuario',
+      updatedAt: new Date().toISOString(),
+    };
+    state.registerReconciliations[key] = rec;
+    saveState();
+    broadcastState();
+    broadcast({ type: 'sales-updated', meta: salesData.meta });
+    return res.json({ ok: true, reconciliation: rec });
+  });
+
+  app.delete('/api/registers/reconciliations/:key', (req, res) => {
+    const key = String(req.params.key || '').trim();
+    if (state.registerReconciliations && key in state.registerReconciliations) {
+      delete state.registerReconciliations[key];
+      saveState();
+      broadcastState();
+      broadcast({ type: 'sales-updated', meta: salesData.meta });
+    }
+    return res.json({ ok: true });
+  });
+
+  app.put('/api/registers/payment-labels', (req, res) => {
+    const { labels } = req.body || {};
+    if (!labels || typeof labels !== 'object' || Array.isArray(labels)) {
+      return res.status(400).json({ error: 'Etiquetas inválidas.' });
+    }
+    const next = {};
+    for (const [k, v] of Object.entries(labels)) {
+      const clean = String(v || '').trim();
+      if (k && clean) next[k] = clean.slice(0, 60);
+    }
+    state.paymentMethodLabels = next;
+    saveState();
+    broadcastState();
+    broadcast({ type: 'sales-updated', meta: salesData.meta });
+    return res.json({ ok: true, paymentMethodLabels: state.paymentMethodLabels });
+  });
+
+  app.get('/api/sales/exclusions', (_req, res) => {
+    res.json(state.excludedSalesDocs || {});
+  });
+
+  app.post('/api/sales/exclusions', (req, res) => {
+    const { key, docNumber, date, reason, excludedBy } = req.body || {};
+    const cleanKey = String(key || '').trim();
+    if (!cleanKey) {
+      return res.status(400).json({ error: 'Clave de documento inválida.' });
+    }
+    const doc = salesDocsMap.get(cleanKey);
+    if (!state.excludedSalesDocs) state.excludedSalesDocs = {};
+    state.excludedSalesDocs[cleanKey] = {
+      key: cleanKey,
+      docNumber: doc ? doc.docNumber : String(docNumber || ''),
+      date: doc ? doc.date : String(date || ''),
+      reason: String(reason || '').trim() || 'Excluida del cierre (posible duplicada)',
+      excludedBy: String(excludedBy || '').trim() || 'Usuario',
+      excludedAt: new Date().toISOString(),
+    };
+    saveState();
+    broadcastState();
+    broadcast({ type: 'sales-updated', meta: salesData.meta });
+    return res.json({ ok: true, excludedSalesDocs: state.excludedSalesDocs });
+  });
+
+  app.post('/api/sales/exclusions/bulk', (req, res) => {
+    const { items, excludedBy } = req.body || {};
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'No hay documentos para excluir.' });
+    }
+    if (!state.excludedSalesDocs) state.excludedSalesDocs = {};
+    const nowIso = new Date().toISOString();
+    const who = String(excludedBy || '').trim() || 'Usuario';
+    let added = 0;
+    for (let i = 0; i < items.length; i += 1) {
+      const row = items[i];
+      const cleanKey = String(row?.key || '').trim();
+      if (!cleanKey) continue;
+      const doc = salesDocsMap.get(cleanKey);
+      state.excludedSalesDocs[cleanKey] = {
+        key: cleanKey,
+        docNumber: doc ? doc.docNumber : String(row?.docNumber || ''),
+        date: doc ? doc.date : String(row?.date || ''),
+        reason: String(row?.reason || '').trim() || 'Duplicada detectada en Auditoría A2',
+        excludedBy: who,
+        excludedAt: nowIso,
+      };
+      added += 1;
+    }
+    if (added > 0) {
+      saveState();
+      broadcastState();
+      broadcast({ type: 'sales-updated', meta: salesData.meta });
+    }
+    return res.json({ ok: true, added, excludedSalesDocs: state.excludedSalesDocs });
+  });
+
+  app.delete('/api/sales/exclusions/:key', (req, res) => {
+    const cleanKey = String(req.params.key || '').trim();
+    if (state.excludedSalesDocs && cleanKey in state.excludedSalesDocs) {
+      delete state.excludedSalesDocs[cleanKey];
+      saveState();
+      broadcastState();
+      broadcast({ type: 'sales-updated', meta: salesData.meta });
+    }
+    return res.json({ ok: true, excludedSalesDocs: state.excludedSalesDocs || {} });
+  });
+
   app.get('/api/sales/docs', (req, res) => {
     const startDate = String(req.query.startDate || '').trim();
     const endDate = String(req.query.endDate || '').trim();
     const channel = ['caja', 'nota', 'all'].includes(String(req.query.channel || 'all'))
       ? String(req.query.channel || 'all')
       : 'all';
+    const includeExcluded = String(req.query.includeExcluded ?? 'true') !== 'false';
     const client = String(req.query.client || 'all').trim();
     const filterClient = client && client !== 'all' ? normalizeText(client) : '';
     const entityType = String(req.query.entityType || 'all').trim();
@@ -1643,12 +3177,35 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, rawLimit)) : 50;
     const rawPage = Number.parseInt(String(req.query.page || '1'), 10);
 
+    const audit = analyzeSalesAudit({ startDate, endDate, channel });
+    const suspectedMap = audit.suspectedMap;
+
     const matched = [];
     let facturasCount = 0;
     let notasCount = 0;
     let totalQtyAll = 0;
-    let totalUsdAll = 0;
+    let baseBsAll = 0;
+    let ivaBsAll = 0;
+    let igtfBsAll = 0;
     let totalBsAll = 0;
+    let baseUsdAll = 0;
+    let ivaUsdAll = 0;
+    let igtfUsdAll = 0;
+    let totalUsdAll = 0;
+
+    let a2DocsCount = 0;
+    let a2FacturasCount = 0;
+    let a2NotasCount = 0;
+    let a2BaseBsAll = 0;
+    let a2IvaBsAll = 0;
+    let a2IgtfBsAll = 0;
+    let a2TotalBsAll = 0;
+    let a2TotalUsdAll = 0;
+    let a2NotasBaseUsdAll = 0;
+    let a2NotasIvaUsdAll = 0;
+    let excludedCount = 0;
+    let excludedBsAll = 0;
+    let excludedUsdAll = 0;
 
     for (const doc of salesDocsMap.values()) {
       if (startDate && doc.date < startDate) continue;
@@ -1659,9 +3216,10 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       if (entityMap && entityMap.get(normClient) !== filterEntity) continue;
 
       if (tokens.length > 0) {
-        let hay = `${doc.docNumber || ''} ${doc.clientName || ''} ${doc.clientRif || ''}`;
-        for (let i = 0; i < doc.lines.length; i += 1) {
-          const code = doc.lines[i][0];
+        let hay = `${doc.docNumber || ''} ${doc.serie || ''} ${doc.machineName || ''} ${doc.clientName || ''} ${doc.clientRif || ''}`;
+        const docLines = Array.isArray(doc.lines) ? doc.lines : [];
+        for (let i = 0; i < docLines.length; i += 1) {
+          const code = docLines[i][0];
           const prod = resolveProductInfo(code);
           hay += ` ${code} ${prod?.name || ''}`;
         }
@@ -1677,12 +3235,40 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       }
 
       const computed = computeDocDetailData(doc);
+      const susp = suspectedMap.get(doc.key);
 
-      if (doc.channel === 'caja') facturasCount += 1;
-      else notasCount += 1;
-      totalQtyAll += computed.totalQty;
-      totalUsdAll += computed.totalUsd;
-      totalBsAll += computed.totalBs;
+      a2DocsCount += 1;
+      if (doc.channel === 'caja') a2FacturasCount += 1;
+      else {
+        a2NotasCount += 1;
+        a2NotasBaseUsdAll += computed.baseUsd;
+        a2NotasIvaUsdAll += computed.ivaUsd;
+      }
+      a2BaseBsAll += computed.baseBs;
+      a2IvaBsAll += computed.ivaBs;
+      a2IgtfBsAll += computed.igtfBs;
+      a2TotalBsAll += computed.totalBs;
+      a2TotalUsdAll += computed.totalUsd;
+
+      if (computed.isExcluded) {
+        excludedCount += 1;
+        excludedBsAll += computed.totalBs;
+        excludedUsdAll += computed.totalUsd;
+      } else {
+        if (doc.channel === 'caja') facturasCount += 1;
+        else notasCount += 1;
+        totalQtyAll += computed.totalQty;
+        baseBsAll += computed.baseBs;
+        ivaBsAll += computed.ivaBs;
+        igtfBsAll += computed.igtfBs;
+        totalBsAll += computed.totalBs;
+        baseUsdAll += computed.baseUsd;
+        ivaUsdAll += computed.ivaUsd;
+        igtfUsdAll += computed.igtfUsd;
+        totalUsdAll += computed.totalUsd;
+      }
+
+      if (!includeExcluded && computed.isExcluded) continue;
 
       matched.push({
         key: doc.key,
@@ -1691,14 +3277,31 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         currency: computed.currency,
         pricingBasis: computed.pricingBasis,
         docNumber: doc.docNumber,
+        serie: doc.serie || '',
         date: doc.date,
+        timeStr: doc.timeStr || '',
+        machineName: doc.machineName || '',
         clientName: doc.clientName,
         clientRif: doc.clientRif || '',
-        itemsCount: doc.lines.length,
+        expectedItems: computed.expectedItems,
+        itemsCount: Array.isArray(doc.lines) ? doc.lines.length : 0,
         totalQty: computed.totalQty,
-        totalUsd: computed.totalUsd,
+        baseBs: computed.baseBs,
+        ivaBs: computed.ivaBs,
+        igtfBs: computed.igtfBs,
         totalBs: computed.totalBs,
+        baseUsd: computed.baseUsd,
+        ivaUsd: computed.ivaUsd,
+        igtfUsd: computed.igtfUsd,
+        totalUsd: computed.totalUsd,
         exchangeRate: computed.rate,
+        detailStatus: computed.detailStatus,
+        missingDetailBs: computed.missingDetailBs,
+        isExcluded: computed.isExcluded,
+        exclusionReason: computed.exclusion?.reason || undefined,
+        isSuspectedDuplicate: Boolean(susp),
+        duplicateConfidence: susp?.confidence || undefined,
+        duplicateGroupId: susp?.groupId || undefined,
       });
     }
 
@@ -1719,12 +3322,34 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       totalPages,
       limit,
       totals: {
-        docsCount: total,
+        docsCount: facturasCount + notasCount,
         facturasCount,
         notasCount,
         totalQty: Math.round(totalQtyAll * 1000) / 1000,
-        totalUsd: round2(totalUsdAll),
+        baseBs: round2(baseBsAll),
+        ivaBs: round2(ivaBsAll),
+        igtfBs: round2(igtfBsAll),
         totalBs: round2(totalBsAll),
+        baseUsd: round2(baseUsdAll),
+        ivaUsd: round2(ivaUsdAll),
+        igtfUsd: round2(igtfUsdAll),
+        totalUsd: round2(totalUsdAll),
+        a2DocsCount,
+        a2FacturasCount,
+        a2NotasCount,
+        a2BaseBs: round2(a2BaseBsAll),
+        a2IvaBs: round2(a2IvaBsAll),
+        a2IgtfBs: round2(a2IgtfBsAll),
+        a2TotalBs: round2(a2TotalBsAll),
+        a2TotalUsd: round2(a2TotalUsdAll),
+        a2NotasBaseUsd: round2(a2NotasBaseUsdAll),
+        a2NotasIvaUsd: round2(a2NotasIvaUsdAll),
+        excludedCount,
+        excludedBs: round2(excludedBsAll),
+        excludedUsd: round2(excludedUsdAll),
+        duplicateGroupsCount: audit.summary.duplicateGroupsCount,
+        duplicateHighCount: audit.summary.duplicateHighCount,
+        incompleteDocsCount: audit.summary.emptyDetailCount + audit.summary.partialDetailCount,
       },
     });
   });
@@ -1741,14 +3366,33 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       currency: computed.currency,
       pricingBasis: computed.pricingBasis,
       docNumber: doc.docNumber,
+      serie: doc.serie || '',
       date: doc.date,
+      timeStr: doc.timeStr || '',
+      machineName: doc.machineName || '',
       clientName: doc.clientName,
       clientRif: doc.clientRif || '',
+      expectedItems: computed.expectedItems,
       itemsCount: computed.lines.length,
       totalQty: computed.totalQty,
-      totalUsd: computed.totalUsd,
+      baseBs: computed.baseBs,
+      taxableBaseBs: computed.taxableBaseBs,
+      exemptBs: computed.exemptBs,
+      ivaBs: computed.ivaBs,
+      igtfBs: computed.igtfBs,
       totalBs: computed.totalBs,
+      baseUsd: computed.baseUsd,
+      taxableBaseUsd: computed.taxableBaseUsd,
+      exemptUsd: computed.exemptUsd,
+      ivaUsd: computed.ivaUsd,
+      igtfUsd: computed.igtfUsd,
+      totalUsd: computed.totalUsd,
       exchangeRate: computed.rate,
+      detailStatus: computed.detailStatus,
+      missingDetailBs: computed.missingDetailBs,
+      isExcluded: computed.isExcluded,
+      exclusion: computed.exclusion || null,
+      exclusionReason: computed.exclusion?.reason || undefined,
       lines: computed.lines,
     });
   });
@@ -1799,14 +3443,41 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       }
     }
 
+    // Descontar facturas o notas excluidas del cierre en este rango
+    const exclKeys = state.excludedSalesDocs ? Object.keys(state.excludedSalesDocs) : [];
+    for (let i = 0; i < exclKeys.length; i += 1) {
+      const doc = salesDocsMap.get(exclKeys[i]);
+      if (!doc) continue;
+      if (startDate && doc.date < startDate) continue;
+      if (endDate && doc.date > endDate) continue;
+      const lines = Array.isArray(doc.lines) ? doc.lines : [];
+      const currency = resolveDocCurrency(doc);
+      const docRate = resolveRateForDate(doc.date, doc.exchangeRate);
+      for (let j = 0; j < lines.length; j += 1) {
+        const line = lines[j];
+        const code = line[0];
+        if (!codeSet.has(code)) continue;
+        const qty = Number(line[1]) || 0;
+        const rawBase = Number(line[2]) > 0 ? Number(line[2]) : 0;
+        if (doc.channel === 'nota') {
+          result[code].nota -= qty;
+          const unitBaseUsd = currency === 'USD' ? rawBase : docRate > 0 ? rawBase / docRate : 0;
+          notaUsdAcc[code] -= qty * unitBaseUsd;
+        } else {
+          result[code].caja -= qty;
+        }
+      }
+    }
+
     for (const code of codeSet) {
       const entry = result[code];
-      entry.caja = Math.round(entry.caja * 1000) / 1000;
-      entry.nota = Math.round(entry.nota * 1000) / 1000;
+      entry.caja = Math.max(0, Math.round(entry.caja * 1000) / 1000);
+      entry.nota = Math.max(0, Math.round(entry.nota * 1000) / 1000);
       entry.total = Math.round((entry.caja + (includeNotas ? entry.nota : 0)) * 1000) / 1000;
+      const cleanNotaUsd = Math.max(0, notaUsdAcc[code]);
       entry.notaUnitCost =
-        entry.nota > 0 && notaUsdAcc[code] > 0
-          ? round2(notaUsdAcc[code] / entry.nota)
+        entry.nota > 0 && cleanNotaUsd > 0
+          ? round2(cleanNotaUsd / entry.nota)
           : entry.cost > 0
             ? round2(entry.cost)
             : 0;
@@ -2183,6 +3854,9 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       meatCutsCatalog,
       cashMarkets,
       cashMovements,
+      excludedSalesDocs,
+      registerReconciliations,
+      paymentMethodLabels,
     } = req.body || {};
     if (!Array.isArray(products) || !Array.isArray(movements)) {
       return res.status(400).json({ error: 'Respaldo inválido' });
@@ -2204,6 +3878,15 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     }
     if (Array.isArray(cashMovements)) {
       state.cashMovements = cashMovements;
+    }
+    if (excludedSalesDocs && typeof excludedSalesDocs === 'object' && !Array.isArray(excludedSalesDocs)) {
+      state.excludedSalesDocs = excludedSalesDocs;
+    }
+    if (registerReconciliations && typeof registerReconciliations === 'object' && !Array.isArray(registerReconciliations)) {
+      state.registerReconciliations = registerReconciliations;
+    }
+    if (paymentMethodLabels && typeof paymentMethodLabels === 'object' && !Array.isArray(paymentMethodLabels)) {
+      state.paymentMethodLabels = paymentMethodLabels;
     }
     saveState();
     broadcastState();

@@ -8,6 +8,7 @@ import type {
   ConnectedLanUser,
   CostRecord,
   ExchangeRatesPayload,
+  ExcludedSalesDocRecord,
   LanAppState,
   LanConfig,
   MeatCutTemplate,
@@ -16,6 +17,11 @@ import type {
   PriceComparisonList,
   Product,
   ProductCategory,
+  RegisterClosuresResponse,
+  RegisterManualTicket,
+  RegisterReconciliationRecord,
+  RegisterTicketsResponse,
+  SalesAuditResponse,
   SalesByCodeEntry,
   SalesClientSummary,
   SalesDocDetail,
@@ -419,6 +425,7 @@ export async function apiGetSalesDocs(
     client?: string;
     entityType?: 'all' | 'empresa' | 'cliente';
     q?: string;
+    includeExcluded?: boolean;
     page?: number;
     limit?: number;
   },
@@ -431,6 +438,9 @@ export async function apiGetSalesDocs(
   if (params.client && params.client !== 'all') qs.set('client', params.client);
   if (params.entityType && params.entityType !== 'all') qs.set('entityType', params.entityType);
   if (params.q) qs.set('q', params.q);
+  if (params.includeExcluded !== undefined) {
+    qs.set('includeExcluded', String(params.includeExcluded));
+  }
   qs.set('page', String(params.page || 1));
   qs.set('limit', String(Math.min(50, Math.max(1, params.limit || 50))));
   return requestJson<SalesDocsResponse>(`${baseUrl}/api/sales/docs?${qs.toString()}`, {
@@ -443,6 +453,143 @@ export async function apiGetSalesDocDetail(
   key: string
 ): Promise<SalesDocDetail> {
   return requestJson<SalesDocDetail>(`${baseUrl}/api/sales/docs/${encodeURIComponent(key)}`);
+}
+
+export async function apiGetSalesAudit(
+  baseUrl: string,
+  params: {
+    startDate?: string;
+    endDate?: string;
+    channel?: 'all' | 'caja' | 'nota';
+  },
+  signal?: AbortSignal
+): Promise<SalesAuditResponse> {
+  const qs = new URLSearchParams();
+  if (params.startDate) qs.set('startDate', params.startDate);
+  if (params.endDate) qs.set('endDate', params.endDate);
+  if (params.channel && params.channel !== 'all') qs.set('channel', params.channel);
+  return requestJson<SalesAuditResponse>(`${baseUrl}/api/sales/audit?${qs.toString()}`, {
+    signal,
+  });
+}
+
+export async function apiExcludeSalesDoc(
+  baseUrl: string,
+  payload: {
+    key: string;
+    docNumber?: string;
+    date?: string;
+    reason?: string;
+    excludedBy?: string;
+  }
+): Promise<{ ok: boolean; excludedSalesDocs: Record<string, ExcludedSalesDocRecord> }> {
+  return requestJson<{ ok: boolean; excludedSalesDocs: Record<string, ExcludedSalesDocRecord> }>(
+    `${baseUrl}/api/sales/exclusions`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function apiBulkExcludeSalesDocs(
+  baseUrl: string,
+  payload: {
+    items: Array<{ key: string; docNumber?: string; date?: string; reason?: string }>;
+    excludedBy?: string;
+  }
+): Promise<{ ok: boolean; added: number; excludedSalesDocs: Record<string, ExcludedSalesDocRecord> }> {
+  return requestJson<{
+    ok: boolean;
+    added: number;
+    excludedSalesDocs: Record<string, ExcludedSalesDocRecord>;
+  }>(`${baseUrl}/api/sales/exclusions/bulk`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function apiRestoreSalesDoc(
+  baseUrl: string,
+  key: string
+): Promise<{ ok: boolean; excludedSalesDocs: Record<string, ExcludedSalesDocRecord> }> {
+  return requestJson<{ ok: boolean; excludedSalesDocs: Record<string, ExcludedSalesDocRecord> }>(
+    `${baseUrl}/api/sales/exclusions/${encodeURIComponent(key)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+}
+
+// Cuadre de Cajas, Cortes X / Cierres Z y Conciliador de Tickets
+export async function apiGetRegisterClosures(
+  baseUrl: string,
+  params: { date?: string; mode?: 'all' | 'Z' | 'X' | 'LIVE' },
+  signal?: AbortSignal
+): Promise<RegisterClosuresResponse> {
+  const qs = new URLSearchParams();
+  if (params.date) qs.set('date', params.date);
+  if (params.mode && params.mode !== 'all') qs.set('mode', params.mode);
+  return requestJson<RegisterClosuresResponse>(
+    `${baseUrl}/api/registers/closures?${qs.toString()}`,
+    { signal }
+  );
+}
+
+export async function apiGetRegisterTickets(
+  baseUrl: string,
+  closureKey: string,
+  methods: string[],
+  signal?: AbortSignal
+): Promise<RegisterTicketsResponse> {
+  const qs = new URLSearchParams();
+  qs.set('methods', methods.length > 0 ? methods.join(',') : 'all');
+  return requestJson<RegisterTicketsResponse>(
+    `${baseUrl}/api/registers/closures/${encodeURIComponent(closureKey)}/tickets?${qs.toString()}`,
+    { signal }
+  );
+}
+
+export async function apiSaveRegisterReconciliation(
+  baseUrl: string,
+  closureKey: string,
+  payload: {
+    countedByMethod?: Record<string, number | null>;
+    ticketsByMethod?: Record<string, RegisterManualTicket[]>;
+    notes?: string;
+    updatedBy?: string;
+  }
+): Promise<{ ok: boolean; reconciliation: RegisterReconciliationRecord }> {
+  return requestJson<{ ok: boolean; reconciliation: RegisterReconciliationRecord }>(
+    `${baseUrl}/api/registers/reconciliations/${encodeURIComponent(closureKey)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function apiDeleteRegisterReconciliation(
+  baseUrl: string,
+  closureKey: string
+): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>(
+    `${baseUrl}/api/registers/reconciliations/${encodeURIComponent(closureKey)}`,
+    { method: 'DELETE' }
+  );
+}
+
+export async function apiSavePaymentMethodLabels(
+  baseUrl: string,
+  labels: Record<string, string>
+): Promise<{ ok: boolean; paymentMethodLabels: Record<string, string> }> {
+  return requestJson<{ ok: boolean; paymentMethodLabels: Record<string, string> }>(
+    `${baseUrl}/api/registers/payment-labels`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ labels }),
+    }
+  );
 }
 
 // Control de Efectivo por Mercado
