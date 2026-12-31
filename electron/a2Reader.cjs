@@ -1203,6 +1203,187 @@ function readSalesFromFolder(resolvedDir) {
   };
 }
 
+function readCurrencyLE(buf, off) {
+  if (!buf || off < 0 || off + 8 > buf.length) return 0;
+  const lo = buf.readUInt32LE(off);
+  const hi = buf.readInt32LE(off + 4);
+  return (hi * 4294967296 + lo) / 10000;
+}
+
+function readDbisamBlobChainFromFd(fd, fileSize, startBlock, scratchBuf) {
+  if (!Number.isInteger(startBlock) || startBlock <= 0) return null;
+  const blockSize = 512;
+  const blkBuf = scratchBuf || Buffer.alloc(blockSize);
+  const parts = [];
+  let blk = startBlock;
+  let hops = 0;
+  const seen = new Set();
+
+  while (blk > 0 && hops < 32 && !seen.has(blk) && (blk + 1) * blockSize <= fileSize) {
+    seen.add(blk);
+    const bytesRead = fs.readSync(fd, blkBuf, 0, blockSize, blk * blockSize);
+    if (bytesRead < blockSize) break;
+    const nextBlk = blkBuf.readUInt32LE(4);
+    const used = blkBuf.readUInt16LE(8);
+    if (hops === 0) {
+      const len = Math.min(used, 494);
+      if (len > 0) parts.push(Buffer.from(blkBuf.subarray(18, 18 + len)));
+    } else {
+      const len = Math.min(used, 502);
+      if (len > 0) parts.push(Buffer.from(blkBuf.subarray(10, 10 + len)));
+    }
+    blk = nextBlk;
+    hops += 1;
+  }
+
+  return parts.length > 0 ? Buffer.concat(parts) : null;
+}
+
+function readCostsPricesFromSFixed(resolvedDir, monedaRateHint = 0) {
+  const cpMap = new Map();
+  const sfPath = findTableFile(resolvedDir, 'SFixed');
+  if (!sfPath) return cpMap;
+  const blbPath = findMatchingBlobFile(resolvedDir, sfPath, 'SFixed');
+  if (!blbPath) return cpMap;
+
+  let fd = null;
+  try {
+    const dbBuf = fs.readFileSync(sfPath);
+    const fields = Object.create(null);
+    let fieldCount = 0;
+    let lastEnd = 0;
+    for (let i = 0; i < 200; i += 1) {
+      const off = 512 + i * 768;
+      if (off + 180 >= dbBuf.length) break;
+      const nmLen = dbBuf[off + 2];
+      if (nmLen === 0 || nmLen > 64) break;
+      const nm = dbBuf.subarray(off + 3, off + 3 + nmLen).toString('ascii');
+      const fsize = dbBuf.readUInt16LE(off + 166);
+      const fbuf = dbBuf.readUInt16LE(off + 169);
+      const foff = dbBuf.readUInt16LE(off + 172);
+      fields[nm] = { name: nm, size: fsize, bufSize: fbuf, offset: foff };
+      fieldCount += 1;
+      if (foff + fbuf > lastEnd) lastEnd = foff + fbuf;
+    }
+
+    const fTipo = fields.FX_TIPO;
+    const fCode = fields.FX_CODIGO;
+    const fCostos = fields.FX_COSTOS;
+    if (!fTipo || !fCode || !fCostos || lastEnd === 0) return cpMap;
+
+    const dataStart = 512 + fieldCount * 768;
+    const stride = Math.ceil(lastEnd / 8) * 8;
+    const slots = stride > 0 ? Math.floor((dbBuf.length - dataStart) / stride) : 0;
+
+    const fileSize = fs.statSync(blbPath).size;
+    fd = fs.openSync(blbPath, 'r');
+    const scratch = Buffer.alloc(512);
+
+    for (let r = 0; r < slots; r += 1) {
+      const base = dataStart + r * stride;
+      if (dbBuf[base] !== 0) continue;
+
+      const tp = base + fTipo.offset;
+      if (dbBuf[tp] === 0) continue;
+      let tLen = 0;
+      while (tLen < fTipo.size && dbBuf[tp + 1 + tLen] !== 0) tLen += 1;
+      if (decodeCp1252(dbBuf, tp + 1, tp + 1 + tLen).trim() !== 'B') continue;
+
+      const cp = base + fCode.offset;
+      if (dbBuf[cp] === 0) continue;
+      let cLen = 0;
+      while (cLen < fCode.size && dbBuf[cp + 1 + cLen] !== 0) cLen += 1;
+      const itemCode = decodeCp1252(dbBuf, cp + 1, cp + 1 + cLen).trim();
+      if (!itemCode) continue;
+
+      const kp = base + fCostos.offset;
+      if (dbBuf[kp] === 0) continue;
+      const startBlk = dbBuf.readUInt32LE(kp + 1);
+      if (startBlk <= 0) continue;
+
+      const blob = readDbisamBlobChainFromFd(fd, fileSize, startBlk, scratch);
+      if (!blob || blob.length < 500) continue;
+
+      let costExt = 0;
+      let costBs = 0;
+      let ivaPctRaw = 0;
+      let exentoFlag = 1;
+      let utilBs = 0;
+      let utilExt = 0;
+      let priceExt = 0;
+
+      if (blob.length >= 683) {
+        costExt = readCurrencyLE(blob, 199);
+        if (!(costExt > 0 && costExt < 1_000_000)) {
+          costExt = readCurrencyLE(blob, 247);
+        }
+        if (!(costExt > 0 && costExt < 1_000_000)) {
+          costExt = readCurrencyLE(blob, 161);
+        }
+        costBs = readCurrencyLE(blob, 207);
+        ivaPctRaw = readCurrencyLE(blob, 255);
+        exentoFlag = blob[293];
+        utilBs = readCurrencyLE(blob, 491);
+        utilExt = readCurrencyLE(blob, 507);
+        priceExt = readCurrencyLE(blob, 675);
+      } else {
+        costBs = readCurrencyLE(blob, 207);
+        ivaPctRaw = readCurrencyLE(blob, 255);
+        exentoFlag = blob[293];
+        utilBs = readCurrencyLE(blob, 491);
+      }
+
+      if ((!(costExt > 0 && costExt < 1_000_000)) && costBs > 0 && monedaRateHint > 1) {
+        costExt = costBs / monedaRateHint;
+      }
+
+      const isExempt =
+        exentoFlag === 1 ||
+        !(Number.isFinite(ivaPctRaw) && ivaPctRaw > 0.001 && ivaPctRaw < 100);
+      const taxRate = isExempt ? 0 : round2(ivaPctRaw);
+      const mult = isExempt ? 1 : 1 + taxRate / 100;
+
+      const costRaw =
+        Number.isFinite(costExt) && costExt > 0 && costExt < 1_000_000 ? costExt : 0;
+      const utilRaw =
+        Number.isFinite(utilExt) && utilExt >= 0 && utilExt < 10_000
+          ? utilExt
+          : Number.isFinite(utilBs) && utilBs >= 0 && utilBs < 10_000
+            ? utilBs
+            : 0;
+      let priceRaw =
+        Number.isFinite(priceExt) && priceExt > 0 && priceExt < 1_000_000 ? priceExt : 0;
+      if (priceRaw <= 0 && costRaw > 0 && utilRaw > 0) {
+        priceRaw = costRaw * (1 + utilRaw / 100);
+      }
+
+      const cost = round2(costRaw);
+      const costIva = isExempt ? 0 : round2(costRaw * (taxRate / 100));
+      const salePriceBase = round2(priceRaw);
+      const salePrice = round2(priceRaw * mult);
+      const utilityPercent =
+        costRaw > 0 && priceRaw > 0 ? round2(((priceRaw / costRaw) - 1) * 100) : round2(utilRaw);
+
+      cpMap.set(itemCode, {
+        isExempt,
+        taxRate,
+        cost,
+        costIva,
+        salePriceBase,
+        salePrice,
+        utilityPercent,
+      });
+    }
+  } catch {
+    // opcional
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+  return cpMap;
+}
+
 function readA2Folder(selectedFolder) {
   const resolvedDir = resolveA2DataDir(selectedFolder);
   const sinvPath = findTableFile(resolvedDir, 'Sinventario');
@@ -1212,12 +1393,6 @@ function readA2Folder(selectedFolder) {
   if (!sinvPath) {
     throw new Error('No se encontró el archivo de inventario en la carpeta seleccionada.');
   }
-  if (!cpPath) {
-    throw new Error(
-      'No se encontró el archivo de costos y precios en la carpeta seleccionada. Copia también ese archivo.'
-    );
-  }
-
   const catNames = new Map();
   if (catPath) {
     const tCat = parseDbisamTable(catPath);
@@ -1229,46 +1404,52 @@ function readA2Folder(selectedFolder) {
     }
   }
 
-  const tCp = parseDbisamTable(cpPath);
-  const cpMap = new Map();
-  for (let r = 0; r < tCp.recordSlots; r += 1) {
-    if (tCp.isDeleted(r)) continue;
-    const itemCode = tCp.readString(r, 'FIC_CODEITEM');
-    if (!itemCode) continue;
+  let cpMap = new Map();
+  if (cpPath) {
+    const tCp = parseDbisamTable(cpPath);
+    for (let r = 0; r < tCp.recordSlots; r += 1) {
+      if (tCp.isDeleted(r)) continue;
+      const itemCode = tCp.readString(r, 'FIC_CODEITEM');
+      if (!itemCode) continue;
 
-    const ex = tCp.readBool(r, 'FIC_IMP01EXENTO');
-    const imp = tCp.readDouble(r, 'FIC_IMP01MONTO');
-    const isExempt = ex === 1 || !(imp !== null && Number.isFinite(imp) && imp > 0.001);
-    const taxRate = isExempt ? 0 : round2(imp);
-    const mult = isExempt ? 1 : 1 + taxRate / 100;
+      const ex = tCp.readBool(r, 'FIC_IMP01EXENTO');
+      const imp = tCp.readDouble(r, 'FIC_IMP01MONTO');
+      const isExempt = ex === 1 || !(imp !== null && Number.isFinite(imp) && imp > 0.001);
+      const taxRate = isExempt ? 0 : round2(imp);
+      const mult = isExempt ? 1 : 1 + taxRate / 100;
 
-    const cExt = tCp.readDouble(r, 'FIC_COSTOACTEXTRANJERO');
-    const uExt = tCp.readDouble(r, 'FIC_P01UTILIDADEXT');
-    const pExt = tCp.readDouble(r, 'FIC_P01PRECIOTOTALEXT');
+      const cExt = tCp.readDouble(r, 'FIC_COSTOACTEXTRANJERO');
+      const uExt = tCp.readDouble(r, 'FIC_P01UTILIDADEXT');
+      const pExt = tCp.readDouble(r, 'FIC_P01PRECIOTOTALEXT');
 
-    const costRaw = cExt !== null && Number.isFinite(cExt) && cExt > 0 && cExt < 1_000_000 ? cExt : 0;
-    const utilRaw = uExt !== null && Number.isFinite(uExt) && uExt >= 0 && uExt < 10_000 ? uExt : 0;
-    let priceRaw = pExt !== null && Number.isFinite(pExt) && pExt > 0 && pExt < 1_000_000 ? pExt : 0;
-    if (priceRaw <= 0 && costRaw > 0 && utilRaw > 0) {
-      priceRaw = costRaw * (1 + utilRaw / 100);
+      const costRaw = cExt !== null && Number.isFinite(cExt) && cExt > 0 && cExt < 1_000_000 ? cExt : 0;
+      const utilRaw = uExt !== null && Number.isFinite(uExt) && uExt >= 0 && uExt < 10_000 ? uExt : 0;
+      let priceRaw = pExt !== null && Number.isFinite(pExt) && pExt > 0 && pExt < 1_000_000 ? pExt : 0;
+      if (priceRaw <= 0 && costRaw > 0 && utilRaw > 0) {
+        priceRaw = costRaw * (1 + utilRaw / 100);
+      }
+
+      const cost = round2(costRaw); // Costo base SIN IVA
+      const costIva = isExempt ? 0 : round2(costRaw * (taxRate / 100));
+      const salePriceBase = round2(priceRaw); // Precio venta base SIN IVA
+      const salePrice = round2(priceRaw * mult); // PVP final (con IVA si aplica)
+      const utilityPercent =
+        costRaw > 0 && priceRaw > 0 ? round2(((priceRaw / costRaw) - 1) * 100) : round2(utilRaw);
+
+      cpMap.set(itemCode, {
+        isExempt,
+        taxRate,
+        cost,
+        costIva,
+        salePriceBase,
+        salePrice,
+        utilityPercent,
+      });
     }
-
-    const cost = round2(costRaw); // Costo base SIN IVA
-    const costIva = isExempt ? 0 : round2(costRaw * (taxRate / 100));
-    const salePriceBase = round2(priceRaw); // Precio venta base SIN IVA
-    const salePrice = round2(priceRaw * mult); // PVP final (con IVA si aplica)
-    const utilityPercent =
-      costRaw > 0 && priceRaw > 0 ? round2(((priceRaw / costRaw) - 1) * 100) : round2(utilRaw);
-
-    cpMap.set(itemCode, {
-      isExempt,
-      taxRate,
-      cost,
-      costIva,
-      salePriceBase,
-      salePrice,
-      utilityPercent,
-    });
+  } else {
+    // Version clasica de a2 Softway sin a2InvCostosPrecios: leer costos, utilidad, IVA y precios desde SFixed.dat + SFixed.blb
+    const { rateHint } = readSMonedaInfo(resolvedDir);
+    cpMap = readCostsPricesFromSFixed(resolvedDir, rateHint);
   }
 
   const tInv = parseDbisamTable(sinvPath);
@@ -1693,6 +1874,7 @@ module.exports = {
   readA2Folder,
   readSalesFromFolder,
   readPurchasesFromFolder,
+  readCostsPricesFromSFixed,
   resolveA2DataDir,
   normalizeSearchText,
 };

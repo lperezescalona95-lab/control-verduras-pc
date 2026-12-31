@@ -397,7 +397,7 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
               <p className="truncate text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
                 {selectedFolderLabel || activeStore?.lastA2Folder || lastA2Folder || activeMeta?.sourcePath
                   ? `Última ruta: ${selectedFolderLabel || activeStore?.lastA2Folder || activeMeta?.sourcePath || lastA2Folder}`
-                  : 'Incluye Sinventario, a2InvCostosPrecios, Scategoria, SDetalleVenta, SOperacionInv (y opcionales SDetalleCompra, Sproveedor, Sdepositos para Compras; SOperacionInv.blb, SCierresCaja, SFormasPago, SInstitucion, Susuarios para Cuadre de Cajas).'}
+                  : 'Incluye Sinventario, a2InvCostosPrecios (o SFixed.dat + SFixed.blb en versiones clásicas), Scategoria, SDetalleVenta, SOperacionInv (y opcionales SDetalleCompra, Sproveedor, Sdepositos para Compras; SOperacionInv.blb, SCierresCaja, SFormasPago, SInstitucion, Susuarios para Cuadre de Cajas).'}
               </p>
               {activeMeta?.importedAt && (
                 <p className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
