@@ -77,6 +77,7 @@ interface SalesRegistryViewProps {
   salesMeta: SalesHistoryMeta | null;
   salesVersion: number;
   onOpenDataSync: () => void;
+  onOpenProductProfile?: (code: string) => void;
   onNotify: (message: string, variant?: 'success' | 'error') => void;
 }
 
@@ -106,6 +107,7 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
   salesMeta,
   salesVersion,
   onOpenDataSync,
+  onOpenProductProfile,
   onNotify,
 }) => {
   const [viewMode, setViewMode] = useState<'productos' | 'documentos' | 'auditoria'>('productos');
@@ -1293,9 +1295,20 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
                         <tr key={item.code} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                           <td className="px-3 py-2">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <p className="font-bold text-slate-800 dark:text-slate-100">
-                                {item.name}
-                              </p>
+                              {onOpenProductProfile ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenProductProfile(item.code)}
+                                  title="Ver Ficha 360° e historial de costos por proveedor"
+                                  className="text-left font-bold text-slate-800 transition hover:text-violet-700 hover:underline dark:text-slate-100 dark:hover:text-violet-300"
+                                >
+                                  {item.name}
+                                </button>
+                              ) : (
+                                <p className="font-bold text-slate-800 dark:text-slate-100">
+                                  {item.name}
+                                </p>
+                              )}
                               <span
                                 className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
                                   item.isExempt === false
@@ -2232,7 +2245,18 @@ export const SalesRegistryView: React.FC<SalesRegistryViewProps> = ({
                           <tr key={`${l.code}-${idx}`}>
                             <td className="px-3 py-2 text-[11px] text-slate-400">{l.code}</td>
                             <td className="px-3 py-2">
-                              <p className="font-bold text-slate-800 dark:text-slate-100">{l.name}</p>
+                              {onOpenProductProfile ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenProductProfile(l.code)}
+                                  title="Ver Ficha 360° e historial de costos por proveedor"
+                                  className="text-left font-bold text-slate-800 transition hover:text-violet-700 hover:underline dark:text-slate-100 dark:hover:text-violet-300"
+                                >
+                                  {l.name}
+                                </button>
+                              ) : (
+                                <p className="font-bold text-slate-800 dark:text-slate-100">{l.name}</p>
+                              )}
                               <p className="text-[10px] text-slate-400">{l.categoryName}</p>
                             </td>
                             <td className="px-3 py-2 text-center">

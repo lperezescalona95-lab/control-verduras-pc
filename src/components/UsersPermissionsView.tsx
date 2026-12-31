@@ -50,6 +50,8 @@ const PERMISSION_GROUPS: {
       { key: 'ventas', label: 'Registro de Ventas' },
       { key: 'auditoriaVentas', label: 'Auditoría A2 y Duplicadas' },
       { key: 'cuadreCaja', label: 'Cuadre de Cajas / Puntos' },
+      { key: 'compras', label: 'Compras e Ingresos' },
+      { key: 'productos', label: 'Maestro de Productos (360°)' },
       { key: 'efectivo', label: 'Control de Efectivo' },
       { key: 'red', label: 'Red LAN' },
     ],
@@ -89,6 +91,8 @@ const DEFAULT_OP_PERMS: UserPermissions = {
   ventas: false,
   auditoriaVentas: false,
   cuadreCaja: false,
+  compras: false,
+  productos: false,
   efectivo: false,
   usuarios: false,
   red: true,
@@ -108,6 +112,8 @@ const ALL_ADMIN_PERMS: UserPermissions = {
   ventas: true,
   auditoriaVentas: true,
   cuadreCaja: true,
+  compras: true,
+  productos: true,
   efectivo: true,
   usuarios: true,
   red: true,
@@ -127,6 +133,8 @@ const ONLY_VERDURAS_PERMS: UserPermissions = {
   ventas: false,
   auditoriaVentas: false,
   cuadreCaja: false,
+  compras: false,
+  productos: false,
   efectivo: false,
   usuarios: false,
   red: true,
@@ -146,6 +154,8 @@ const ONLY_CARNE_PERMS: UserPermissions = {
   ventas: false,
   auditoriaVentas: false,
   cuadreCaja: false,
+  compras: false,
+  productos: false,
   efectivo: false,
   usuarios: false,
   red: true,
@@ -165,6 +175,29 @@ const ONLY_CAJAS_PERMS: UserPermissions = {
   ventas: true,
   auditoriaVentas: true,
   cuadreCaja: true,
+  compras: false,
+  productos: false,
+  efectivo: false,
+  usuarios: false,
+  red: true,
+  actualizarData: false,
+};
+
+const ONLY_COMPRAS_PERMS: UserPermissions = {
+  inicio: true,
+  verdurasResumen: false,
+  merma: false,
+  recepcion: false,
+  excel: false,
+  historial: false,
+  catalogo: false,
+  comparacion: false,
+  carne: false,
+  ventas: false,
+  auditoriaVentas: false,
+  cuadreCaja: false,
+  compras: true,
+  productos: true,
   efectivo: false,
   usuarios: false,
   red: true,
@@ -445,6 +478,13 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
                 >
                   Solo Cajas
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setPerms({ ...ONLY_COMPRAS_PERMS })}
+                  className="rounded-lg border border-teal-200 bg-teal-50 px-2 py-1 text-teal-800 hover:bg-teal-100"
+                >
+                  Solo Compras
+                </button>
               </div>
             </div>
             {PERMISSION_GROUPS.map((group) => (
@@ -644,6 +684,13 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
                         className="rounded-lg border border-cyan-200 bg-cyan-50 px-2 py-1 text-cyan-800 hover:bg-cyan-100"
                       >
                         Solo Cajas
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditPerms({ ...ONLY_COMPRAS_PERMS })}
+                        className="rounded-lg border border-teal-200 bg-teal-50 px-2 py-1 text-teal-800 hover:bg-teal-100"
+                      >
+                        Solo Compras
                       </button>
                     </div>
                     {PERMISSION_GROUPS.map((group) => (

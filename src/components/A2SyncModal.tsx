@@ -15,6 +15,7 @@ import type {
   A2Product,
   CostRecord,
   Product,
+  PurchasesHistoryMeta,
   SalesHistoryMeta,
   VerduraA2SyncUpdate,
 } from '../types';
@@ -29,6 +30,7 @@ interface A2SyncModalProps {
   lastA2Folder?: string;
   a2Meta: A2CatalogMeta | null;
   salesMeta: SalesHistoryMeta | null;
+  purchasesMeta?: PurchasesHistoryMeta | null;
   products: Product[];
   costHistory: CostRecord[];
   userName: string;
@@ -36,6 +38,7 @@ interface A2SyncModalProps {
   onA2Imported: (result: {
     meta: A2CatalogMeta;
     salesMeta?: SalesHistoryMeta | null;
+    purchasesMeta?: PurchasesHistoryMeta | null;
     lastA2Folder: string;
     comparisonsUpdated: boolean;
   }) => void;
@@ -135,6 +138,7 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
   lastA2Folder,
   a2Meta,
   salesMeta,
+  purchasesMeta,
   products,
   costHistory,
   userName,
@@ -148,6 +152,7 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [importedMeta, setImportedMeta] = useState<A2CatalogMeta | null>(null);
   const [importedSalesMeta, setImportedSalesMeta] = useState<SalesHistoryMeta | null>(null);
+  const [importedPurchasesMeta, setImportedPurchasesMeta] = useState<PurchasesHistoryMeta | null>(null);
   const [a2Verduras, setA2Verduras] = useState<A2Product[]>([]);
   const [selectedFolderLabel, setSelectedFolderLabel] = useState('');
 
@@ -158,6 +163,7 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
 
   const activeMeta = importedMeta || a2Meta;
   const activeSalesMeta = importedSalesMeta || salesMeta;
+  const activePurchasesMeta = importedPurchasesMeta || purchasesMeta || null;
 
   // Map rapido de productos de a2 (verduras) por codigo
   const a2VerdurasByCode = useMemo(() => {
@@ -238,17 +244,21 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
 
       setImportedMeta(res.meta);
       if (res.salesMeta) setImportedSalesMeta(res.salesMeta);
+      if (res.purchasesMeta) setImportedPurchasesMeta(res.purchasesMeta);
       setA2Verduras(res.verdurasItems || []);
       initMatches(res.verdurasItems || []);
       onA2Imported({
         meta: res.meta,
         salesMeta: res.salesMeta || null,
+        purchasesMeta: res.purchasesMeta || null,
         lastA2Folder: res.lastA2Folder,
         comparisonsUpdated: res.comparisonsUpdated,
       });
       onNotify(
         `Data actualizada: ${res.meta.totalCount.toLocaleString('es-VE')} productos indexados${
-          res.salesMeta ? ` · ${res.salesMeta.totalDays} días de ventas (revisa Auditoría A2 en Ventas)` : ''
+          res.salesMeta ? ` · ${res.salesMeta.totalDays} días de ventas` : ''
+        }${
+          res.purchasesMeta ? ` · ${res.purchasesMeta.totalInvoices} facturas de compra` : ''
         }${res.comparisonsUpdated ? ' · comparaciones refrescadas' : ''}.`
       );
     } catch (err) {
@@ -349,7 +359,7 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
               <p className="truncate text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
                 {selectedFolderLabel || lastA2Folder || activeMeta?.sourcePath
                   ? `Última ruta: ${selectedFolderLabel || activeMeta?.sourcePath || lastA2Folder}`
-                  : 'Incluye Sinventario, a2InvCostosPrecios, Scategoria, SDetalleVenta, SOperacionInv (y opcionales SOperacionInv.blb, SCierresCaja, SFormasPago, SInstitucion, Susuarios para Cuadre de Cajas).'}
+                  : 'Incluye Sinventario, a2InvCostosPrecios, Scategoria, SDetalleVenta, SOperacionInv (y opcionales SDetalleCompra, Sproveedor, Sdepositos para Compras; SOperacionInv.blb, SCierresCaja, SFormasPago, SInstitucion, Susuarios para Cuadre de Cajas).'}
               </p>
               {activeMeta?.importedAt && (
                 <p className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
@@ -448,6 +458,19 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
                     {activeSalesMeta.minDate
                       ? `${formatDateDisplay(activeSalesMeta.minDate)} al ${formatDateDisplay(activeSalesMeta.maxDate)} · sin duplicados`
                       : 'Sin registros'}
+                  </p>
+                </div>
+              )}
+              {activePurchasesMeta && (
+                <div className="rounded-2xl border border-teal-200/80 bg-teal-50/70 p-3 dark:border-teal-500/20 dark:bg-teal-950/30">
+                  <p className="text-[11px] font-semibold text-teal-700 dark:text-teal-300">
+                    Compras e Ingresos
+                  </p>
+                  <p className="mt-1 text-xl font-extrabold text-teal-900 dark:text-teal-100">
+                    {activePurchasesMeta.totalInvoices} fact.
+                  </p>
+                  <p className="text-[10px] text-teal-700/90 dark:text-teal-300">
+                    {activePurchasesMeta.activeSuppliersCount} prov. activos · {activePurchasesMeta.pendingOrdersCount} OC pend.
                   </p>
                 </div>
               )}

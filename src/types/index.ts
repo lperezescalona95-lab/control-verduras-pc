@@ -65,9 +65,445 @@ export interface A2ImportResult {
   ok: boolean;
   meta: A2CatalogMeta;
   salesMeta?: SalesHistoryMeta | null;
+  purchasesMeta?: PurchasesHistoryMeta | null;
   verdurasItems: A2Product[];
   comparisonsUpdated: boolean;
   lastA2Folder: string;
+}
+
+// ==================== COMPRAS, HISTORIAL DE COSTOS Y MAESTRO DE PRODUCTOS ====================
+export type PurchaseAlertLevel = 'critical' | 'low_margin' | 'cost_up' | 'cost_down' | 'ok';
+
+export interface PurchasesHistoryMeta {
+  totalInvoices: number;
+  pendingOrdersCount: number;
+  suppliersCount: number;
+  activeSuppliersCount: number;
+  totalLines: number;
+  minDate: string;
+  maxDate: string;
+  importedAt: string;
+}
+
+export interface PurchaseSupplierOption {
+  code: string;
+  name: string;
+  rif?: string;
+}
+
+export interface PurchaseCategoryOption {
+  code: string;
+  name: string;
+}
+
+export interface PurchaseFiltersResponse {
+  suppliers: PurchaseSupplierOption[];
+  categories: PurchaseCategoryOption[];
+  deposits: PurchaseCategoryOption[];
+  availableDates: string[];
+  minDate: string;
+  maxDate: string;
+}
+
+export interface PurchaseSummaryItem {
+  rowId?: string;
+  docKey?: string;
+  docNumber?: string;
+  controlNumber?: string;
+  date?: string;
+  lastDate?: string;
+  supplierCode?: string;
+  supplierName?: string;
+  supplierRif?: string;
+  condition?: string;
+  depositCode?: number;
+  depositName?: string;
+  exchangeRate: number;
+  code: string;
+  name: string;
+  categoryCode: string;
+  categoryName: string;
+  isExempt: boolean;
+  taxRate: number;
+  qty: number;
+  prevCostUsd: number;
+  unitCostUsd: number;
+  lastUnitCostUsd?: number;
+  costChangePct: number;
+  ivaPct: number;
+  unitIvaUsd: number;
+  lineBaseUsd: number;
+  lineIvaUsd: number;
+  lineTotalUsd: number;
+  lineBaseBs: number;
+  lineIvaBs: number;
+  lineTotalBs: number;
+  unitCostBs: number;
+  salePriceBase: number;
+  salePrice: number;
+  salePriceBs: number;
+  catalogUtilityPct: number;
+  realMarginPct: number;
+  unitProfitUsd: number;
+  projectedSaleBaseUsd: number;
+  projectedSaleTotalUsd: number;
+  projectedProfitUsd: number;
+  projectedSaleBaseBs: number;
+  projectedSaleTotalBs: number;
+  projectedProfitBs: number;
+  alertLevel: PurchaseAlertLevel;
+  targetMargin: number;
+  suggestedSaleBaseUsd: number;
+  suggestedPvpUsd: number;
+  suppliers?: string[];
+  invoicesCount?: number;
+  entriesCount?: number;
+}
+
+export interface PurchaseTotals {
+  productsCount: number;
+  linesCount: number;
+  invoicesCount: number;
+  suppliersCount: number;
+  totalQty: number;
+  totalBaseUsd: number;
+  totalIvaUsd: number;
+  totalWithIvaUsd: number;
+  totalBaseBs: number;
+  totalIvaBs: number;
+  totalWithIvaBs: number;
+  projectedSaleBaseUsd: number;
+  projectedSaleTotalUsd: number;
+  projectedProfitUsd: number;
+  projectedSaleBaseBs: number;
+  projectedProfitBs: number;
+  avgRealMarginPct: number;
+  criticalCount: number;
+  lowMarginCount: number;
+  costUpCount: number;
+  costDownCount: number;
+}
+
+export interface PurchaseSummaryResponse {
+  items: PurchaseSummaryItem[];
+  total: number;
+  page: number;
+  totalPages: number;
+  limit: number;
+  groupBy: 'product' | 'line';
+  totals: PurchaseTotals;
+}
+
+export interface PurchaseDocSummary {
+  key: string;
+  auto: number;
+  docType: 'factura' | 'orden_pendiente';
+  status: number;
+  docNumber: string;
+  controlNumber: string;
+  originDoc: string;
+  date: string;
+  timeStr: string;
+  supplierCode: string;
+  supplierName: string;
+  supplierRif: string;
+  condition: string;
+  userName: string;
+  machineName: string;
+  currency: 'USD' | 'BS';
+  exchangeRate: number;
+  itemsCount: number;
+  expectedItems: number;
+  totalQty: number;
+  baseUsd: number;
+  baseImpUsd: number;
+  exemptUsd: number;
+  ivaUsd: number;
+  discountUsd: number;
+  freightUsd: number;
+  totalUsd: number;
+  baseBs: number;
+  ivaBs: number;
+  totalBs: number;
+  projectedSaleBaseUsd: number;
+  projectedProfitUsd: number;
+  avgMarginPct: number;
+  alertsCount: number;
+}
+
+export interface PurchaseDocsResponse {
+  items: PurchaseDocSummary[];
+  total: number;
+  page: number;
+  totalPages: number;
+  limit: number;
+  totals: {
+    docsCount: number;
+    totalQty: number;
+    baseUsd: number;
+    ivaUsd: number;
+    totalUsd: number;
+    baseBs: number;
+    ivaBs: number;
+    totalBs: number;
+  };
+}
+
+export interface PurchaseDocDetail extends PurchaseDocSummary {
+  lines: PurchaseSummaryItem[];
+}
+
+export interface PurchaseBreakdownRow {
+  key: string;
+  code: string;
+  name: string;
+  rif: string;
+  invoicesCount: number;
+  productsCount: number;
+  totalQty: number;
+  baseUsd: number;
+  ivaUsd: number;
+  totalUsd: number;
+  baseBs: number;
+  ivaBs: number;
+  totalBs: number;
+  projectedSaleBaseUsd: number;
+  projectedProfitUsd: number;
+  avgMarginPct: number;
+  sharePct: number;
+  alertsCount: number;
+}
+
+export interface PurchaseBreakdownResponse {
+  bySupplier: PurchaseBreakdownRow[];
+  byCategory: PurchaseBreakdownRow[];
+  totals: PurchaseTotals;
+}
+
+export interface PurchaseAlertsResponse {
+  alerts: PurchaseSummaryItem[];
+  pendingOrders: PurchaseDocSummary[];
+  stats: {
+    criticalCount: number;
+    lowMarginCount: number;
+    costUpCount: number;
+    costDownCount: number;
+    pendingOrdersCount: number;
+  };
+  threshold: number;
+}
+
+export interface PurchaseExportResponse {
+  products: PurchaseSummaryItem[];
+  lines: PurchaseSummaryItem[];
+  docs: PurchaseDocSummary[];
+  bySupplier: PurchaseBreakdownRow[];
+  byCategory: PurchaseBreakdownRow[];
+  alerts: PurchaseSummaryItem[];
+  totals: PurchaseTotals;
+  threshold: number;
+}
+
+export interface ProductCostHistoryEntry {
+  id: string;
+  date: string;
+  source: 'compra' | 'a2_catalog';
+  supplierCode: string;
+  supplierName: string;
+  supplierRif: string;
+  docKey: string;
+  docNumber: string;
+  controlNumber: string;
+  qty: number;
+  prevCostUsd: number;
+  costUsd: number;
+  costChangePct: number;
+  ivaPct: number;
+  ivaUsd: number;
+  exchangeRate: number;
+  costBs: number;
+  salePriceBase: number;
+  salePrice: number;
+  catalogUtilityPct: number;
+  realMarginPct: number;
+  recordedAt: string;
+}
+
+export interface ProductSupplierComparisonRow {
+  supplierCode: string;
+  supplierName: string;
+  supplierRif: string;
+  purchasesCount: number;
+  totalQty: number;
+  lastDate: string;
+  lastCostUsd: number;
+  minCostUsd: number;
+  maxCostUsd: number;
+  avgCostUsd: number;
+  isCheapest: boolean;
+}
+
+export interface ProductMasterItem {
+  code: string;
+  reference: string;
+  name: string;
+  brand: string;
+  categoryCode: string;
+  categoryName: string;
+  isVerdura: boolean;
+  isExempt: boolean;
+  taxRate: number;
+  costUsd: number;
+  costBs: number;
+  prevCostUsd: number;
+  costChangePct: number;
+  lastSupplierCode: string;
+  lastSupplierName: string;
+  lastCostDate: string;
+  suppliersCount: number;
+  costHistoryCount: number;
+  catalogUtilityPct: number;
+  realMarginPct: number;
+  salePriceBase: number;
+  salePrice: number;
+  salePriceBs: number;
+  alertLevel: PurchaseAlertLevel;
+  purchasedQty: number;
+  purchasedBaseUsd: number;
+  soldCajaQty: number;
+  soldNotaQty: number;
+  soldTotalQty: number;
+  soldUsd: number;
+  soldBs: number;
+  lastSaleDate: string;
+}
+
+export interface ProductMasterSummary {
+  totalCatalog: number;
+  withPurchasesCount: number;
+  withSalesCount: number;
+  withHistoryCount: number;
+  alertsCount: number;
+}
+
+export interface ProductMasterResponse {
+  items: ProductMasterItem[];
+  total: number;
+  page: number;
+  totalPages: number;
+  limit: number;
+  summary: ProductMasterSummary;
+  categories: A2CategorySummary[];
+  suppliers: { code: string; name: string }[];
+  latestRate: number;
+  threshold: number;
+}
+
+export interface ProductMasterExportResponse {
+  items: ProductMasterItem[];
+  summary: ProductMasterSummary;
+  latestRate: number;
+  threshold: number;
+}
+
+export interface ProductProfilePurchaseRow {
+  rowId: string;
+  docKey: string;
+  docNumber: string;
+  controlNumber: string;
+  date: string;
+  supplierCode: string;
+  supplierName: string;
+  supplierRif: string;
+  condition: string;
+  qty: number;
+  prevCostUsd: number;
+  unitCostUsd: number;
+  ivaPct: number;
+  unitIvaUsd: number;
+  lineBaseUsd: number;
+  lineIvaUsd: number;
+  lineTotalUsd: number;
+  exchangeRate: number;
+  unitCostBs: number;
+}
+
+export interface ProductProfileSaleDayRow {
+  date: string;
+  cajaQty: number;
+  notaQty: number;
+  totalQty: number;
+  cajaUsd: number;
+  cajaBs: number;
+  notaUsd: number;
+  notaBs: number;
+  totalUsd: number;
+  totalBs: number;
+}
+
+export interface ProductProfileResponse {
+  product: {
+    code: string;
+    reference: string;
+    name: string;
+    brand: string;
+    categoryCode: string;
+    categoryName: string;
+    isVerdura: boolean;
+    isExempt: boolean;
+    taxRate: number;
+    costUsd: number;
+    costBs: number;
+    salePriceBase: number;
+    salePrice: number;
+    salePriceBs: number;
+    catalogUtilityPct: number;
+    realMarginPct: number;
+    alertLevel: PurchaseAlertLevel;
+    latestRate: number;
+  };
+  costStats: {
+    minCostUsd: number;
+    maxCostUsd: number;
+    avgCostUsd: number;
+    latestCostUsd: number;
+    prevCostUsd: number;
+    changePct: number;
+    entriesCount: number;
+    suppliersCount: number;
+  };
+  costHistory: ProductCostHistoryEntry[];
+  supplierComparison: ProductSupplierComparisonRow[];
+  purchases: ProductProfilePurchaseRow[];
+  sales: {
+    totalCajaQty: number;
+    totalNotaQty: number;
+    totalQty: number;
+    totalCajaUsd: number;
+    totalCajaBs: number;
+    totalNotaUsd: number;
+    totalNotaBs: number;
+    totalUsd: number;
+    totalBs: number;
+    activeDays: number;
+    avgDailyQty: number;
+    lastSaleDate: string;
+    byDay: ProductProfileSaleDayRow[];
+  };
+  otherModules: {
+    verduraProduct: Product | null;
+    verduraMovements: Movement[];
+    verduraManualCosts: CostRecord[];
+    priceComparisons: {
+      listId: string;
+      listTitle: string;
+      competitorName: string;
+      ourPrice: number;
+      competitorPrice: number;
+      diff: number;
+      updatedAt: string;
+    }[];
+  };
 }
 
 export interface SalesHistoryMeta {
@@ -512,6 +948,8 @@ export interface UserPermissions {
   ventas: boolean;
   auditoriaVentas: boolean;
   cuadreCaja: boolean;
+  compras: boolean;
+  productos: boolean;
   efectivo: boolean;
   usuarios: boolean;
   red: boolean;
@@ -666,6 +1104,8 @@ export type TabId =
   | 'carne'
   | 'ventas'
   | 'cuadre_caja'
+  | 'compras'
+  | 'productos'
   | 'efectivo'
   | 'usuarios'
   | 'red';

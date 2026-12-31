@@ -20,6 +20,8 @@ const DEFAULT_ADMIN_PERMISSIONS = {
   ventas: true,
   auditoriaVentas: true,
   cuadreCaja: true,
+  compras: true,
+  productos: true,
   efectivo: true,
   usuarios: true,
   red: true,
@@ -39,6 +41,8 @@ const DEFAULT_OPERATOR_PERMISSIONS = {
   ventas: false,
   auditoriaVentas: false,
   cuadreCaja: false,
+  compras: false,
+  productos: false,
   efectivo: false,
   usuarios: false,
   red: true,
@@ -82,6 +86,8 @@ function normalizePermissions(input, fallback = DEFAULT_OPERATOR_PERMISSIONS) {
         : Boolean(fallback.auditoriaVentas),
     cuadreCaja:
       src.cuadreCaja !== undefined ? Boolean(src.cuadreCaja) : Boolean(fallback.cuadreCaja),
+    compras: src.compras !== undefined ? Boolean(src.compras) : Boolean(fallback.compras),
+    productos: src.productos !== undefined ? Boolean(src.productos) : Boolean(fallback.productos),
     efectivo: src.efectivo !== undefined ? Boolean(src.efectivo) : Boolean(fallback.efectivo),
     usuarios: src.usuarios !== undefined ? Boolean(src.usuarios) : Boolean(fallback.usuarios),
     red: src.red !== undefined ? Boolean(src.red) : Boolean(fallback.red),
@@ -168,6 +174,16 @@ function round2(n) {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
+function round3(n) {
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((n + Number.EPSILON) * 1000) / 1000;
+}
+
+function round4(n) {
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((n + Number.EPSILON) * 10000) / 10000;
+}
+
 function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' }) {
   fs.mkdirSync(dataDir, { recursive: true });
   const dataFile = path.join(dataDir, 'mercado-data.json');
@@ -182,6 +198,10 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
   const productHistTempFile = path.join(dataDir, 'product-history.tmp.json');
   const registerClosuresFile = path.join(dataDir, 'register-closures.json');
   const registerClosuresTempFile = path.join(dataDir, 'register-closures.tmp.json');
+  const purchasesDocsFile = path.join(dataDir, 'purchases-docs.json');
+  const purchasesDocsTempFile = path.join(dataDir, 'purchases-docs.tmp.json');
+  const productCostHistFile = path.join(dataDir, 'product-cost-history.json');
+  const productCostHistTempFile = path.join(dataDir, 'product-cost-history.tmp.json');
 
   let state = {
     products: [],
@@ -1826,7 +1846,7 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     return list;
   }
 
-  function applyA2CatalogData({ items, meta, sales }) {
+  function applyA2CatalogData({ items, meta, sales, purchases }) {
     const safeItems = Array.isArray(items) ? items : [];
     const safeMeta = meta || {
       totalCount: safeItems.length,
@@ -1841,6 +1861,8 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     rebuildA2Index(safeItems, safeMeta);
 
     const salesMeta = sales ? mergeSalesByDay(sales) : salesData.meta;
+    const purchasesMeta = purchases ? mergePurchasesData(purchases) : purchasesData.meta;
+    recordCatalogCostChanges(safeItems);
 
     const nowIso = new Date().toISOString();
     const compsChanged = refreshComparisonsFromA2(nowIso);
@@ -1849,11 +1871,15 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       broadcastState();
     }
     broadcast({ type: 'a2-catalog-updated', meta: a2Meta });
+    if (purchases) {
+      broadcast({ type: 'purchases-updated', meta: purchasesMeta });
+    }
 
     return {
       ok: true,
       meta: a2Meta,
       salesMeta,
+      purchasesMeta,
       verdurasItems: getA2VerdurasItems(),
       comparisonsUpdated: compsChanged,
     };
@@ -1869,12 +1895,12 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         error: 'Solo la PC Principal (Servidor) puede actualizar la data.',
       });
     }
-    const { items, meta, sales } = req.body || {};
+    const { items, meta, sales, purchases } = req.body || {};
     if (!Array.isArray(items)) {
       return res.status(400).json({ error: 'Catálogo inválido' });
     }
     try {
-      const result = applyA2CatalogData({ items, meta, sales });
+      const result = applyA2CatalogData({ items, meta, sales, purchases });
       return res.json(result);
     } catch (err) {
       console.error('Error importing catalog:', err);
@@ -2174,6 +2200,1934 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     saveState();
     broadcastState();
     return res.json(sanitizeStateForClient());
+  });
+
+  // ==================== COMPRAS E HISTORIAL DE COSTOS POR PROVEEDOR ====================
+  let purchasesData = {
+    meta: null,
+    invoices: Object.create(null),
+    pendingOrders: [],
+    suppliers: Object.create(null),
+  };
+
+  if (fs.existsSync(purchasesDocsFile)) {
+    try {
+      const parsedPur = JSON.parse(fs.readFileSync(purchasesDocsFile, 'utf8'));
+      if (parsedPur && typeof parsedPur === 'object') {
+        purchasesData = {
+          meta: parsedPur.meta || null,
+          invoices:
+            parsedPur.invoices && typeof parsedPur.invoices === 'object'
+              ? Object.assign(Object.create(null), parsedPur.invoices)
+              : Object.create(null),
+          pendingOrders: Array.isArray(parsedPur.pendingOrders) ? parsedPur.pendingOrders : [],
+          suppliers:
+            parsedPur.suppliers && typeof parsedPur.suppliers === 'object'
+              ? Object.assign(Object.create(null), parsedPur.suppliers)
+              : Object.create(null),
+        };
+      }
+    } catch (err) {
+      console.error('Error reading purchases-docs.json:', err);
+    }
+  }
+
+  let productCostHistory = Object.create(null);
+  if (fs.existsSync(productCostHistFile)) {
+    try {
+      const parsedPch = JSON.parse(fs.readFileSync(productCostHistFile, 'utf8'));
+      if (parsedPch && typeof parsedPch === 'object') {
+        productCostHistory = Object.assign(Object.create(null), parsedPch);
+      }
+    } catch (err) {
+      console.error('Error reading product-cost-history.json:', err);
+    }
+  }
+
+  function savePurchasesDataToDisk() {
+    fs.writeFileSync(purchasesDocsTempFile, JSON.stringify(purchasesData), 'utf8');
+    fs.renameSync(purchasesDocsTempFile, purchasesDocsFile);
+  }
+
+  function saveProductCostHistoryToDisk() {
+    fs.writeFileSync(productCostHistTempFile, JSON.stringify(productCostHistory), 'utf8');
+    fs.renameSync(productCostHistTempFile, productCostHistFile);
+  }
+
+  function getCatalogInfoForCode(code) {
+    const cur = a2ByCode.get(code);
+    if (cur) return cur;
+    const hist = historicalProducts[code];
+    if (hist) {
+      return {
+        code,
+        reference: '',
+        name: hist.name || code,
+        brand: '',
+        categoryCode: hist.categoryCode || 'SIN_CAT',
+        categoryName: hist.categoryName || 'SIN CATEGORIA',
+        isVerdura: Boolean(hist.isVerdura),
+        isExempt: hist.isExempt !== false,
+        taxRate: Number.isFinite(hist.taxRate) ? hist.taxRate : 0,
+        cost: Number.isFinite(hist.cost) ? hist.cost : 0,
+        utilityPercent: 0,
+        salePriceBase: Number.isFinite(hist.salePriceBase)
+          ? hist.salePriceBase
+          : Number.isFinite(hist.salePrice)
+            ? hist.salePrice
+            : 0,
+        salePrice: Number.isFinite(hist.salePrice) ? hist.salePrice : 0,
+      };
+    }
+    return null;
+  }
+
+  function computePurchaseMetrics(line, catItem, thresholdPct = 10) {
+    const thr = Number.isFinite(thresholdPct) && thresholdPct >= 0 ? thresholdPct : 10;
+    const unitCostUsd = round4(Number(line.unitCostUsd) || 0);
+    const prevCostUsd = round4(Number(line.prevCostUsd) || 0);
+    const qty = round3(Number(line.qty) || 0);
+    const lineBaseUsd = round2(Number(line.lineBaseUsd) || qty * unitCostUsd);
+    const ivaPct = round2(Number(line.ivaPct) || 0);
+    const unitIvaUsd = round4(
+      Number(line.unitIvaUsd) > 0
+        ? Number(line.unitIvaUsd)
+        : ivaPct > 0
+          ? unitCostUsd * (ivaPct / 100)
+          : 0
+    );
+    const lineIvaUsd = round2(Number(line.lineIvaUsd) || qty * unitIvaUsd);
+    const lineTotalUsd = round2(lineBaseUsd + lineIvaUsd);
+
+    const costChangePct =
+      prevCostUsd > 0 ? round2(((unitCostUsd - prevCostUsd) / prevCostUsd) * 100) : 0;
+
+    const isExempt = catItem ? catItem.isExempt !== false : ivaPct <= 0;
+    const taxRate =
+      catItem && Number.isFinite(catItem.taxRate) && catItem.taxRate > 0
+        ? catItem.taxRate
+        : isExempt
+          ? 0
+          : ivaPct;
+    const mult = isExempt ? 1 : 1 + taxRate / 100;
+
+    const salePriceBase =
+      catItem && Number.isFinite(catItem.salePriceBase) && catItem.salePriceBase > 0
+        ? round2(catItem.salePriceBase)
+        : catItem && Number.isFinite(catItem.salePrice) && catItem.salePrice > 0
+          ? round2(catItem.salePrice / mult)
+          : 0;
+    const salePrice =
+      catItem && Number.isFinite(catItem.salePrice) && catItem.salePrice > 0
+        ? round2(catItem.salePrice)
+        : round2(salePriceBase * mult);
+    const catalogUtilityPct =
+      catItem && Number.isFinite(catItem.utilityPercent) ? round2(catItem.utilityPercent) : 0;
+
+    const realMarginPct =
+      unitCostUsd > 0 && salePriceBase > 0
+        ? round2(((salePriceBase - unitCostUsd) / unitCostUsd) * 100)
+        : salePriceBase <= 0
+          ? -100
+          : 0;
+    const unitProfitUsd = salePriceBase > 0 ? round4(salePriceBase - unitCostUsd) : 0;
+    const projectedSaleBaseUsd = round2(qty * salePriceBase);
+    const projectedSaleTotalUsd = round2(qty * salePrice);
+    const projectedProfitUsd = round2(projectedSaleBaseUsd - lineBaseUsd);
+
+    let alertLevel = 'ok';
+    if (salePriceBase <= 0 || realMarginPct <= 0) {
+      alertLevel = 'critical';
+    } else if (realMarginPct < thr) {
+      alertLevel = 'low_margin';
+    } else if (costChangePct > 0.5) {
+      alertLevel = 'cost_up';
+    } else if (costChangePct < -0.5) {
+      alertLevel = 'cost_down';
+    }
+
+    const targetMargin = Math.max(catalogUtilityPct > 0 ? catalogUtilityPct : 0, thr);
+    const suggestedSaleBaseUsd = round2(unitCostUsd * (1 + targetMargin / 100));
+    const suggestedPvpUsd = round2(suggestedSaleBaseUsd * mult);
+
+    return {
+      isExempt,
+      taxRate,
+      qty,
+      prevCostUsd,
+      unitCostUsd,
+      costChangePct,
+      ivaPct,
+      unitIvaUsd,
+      lineBaseUsd,
+      lineIvaUsd,
+      lineTotalUsd,
+      salePriceBase,
+      salePrice,
+      catalogUtilityPct,
+      realMarginPct,
+      unitProfitUsd,
+      projectedSaleBaseUsd,
+      projectedSaleTotalUsd,
+      projectedProfitUsd,
+      alertLevel,
+      targetMargin,
+      suggestedSaleBaseUsd,
+      suggestedPvpUsd,
+    };
+  }
+
+  function sortCostHistoryArray(arr) {
+    arr.sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      const ra = a.recordedAt || '';
+      const rb = b.recordedAt || '';
+      if (ra !== rb) return rb.localeCompare(ra);
+      return String(b.id || '').localeCompare(String(a.id || ''));
+    });
+  }
+
+  function mergePurchasesData(incoming) {
+    if (!incoming || typeof incoming !== 'object') return purchasesData.meta;
+    const nowIso = new Date().toISOString();
+
+    // 1. Merge proveedores conocidos
+    if (incoming.suppliers && typeof incoming.suppliers === 'object') {
+      const supKeys = Object.keys(incoming.suppliers);
+      for (let i = 0; i < supKeys.length; i += 1) {
+        const k = supKeys[i];
+        const s = incoming.suppliers[k];
+        if (!s || !k) continue;
+        purchasesData.suppliers[k] = {
+          code: s.code || k,
+          name: s.name || k,
+          rif: s.rif || '',
+        };
+      }
+    }
+
+    // 2. Merge acumulativo de FACTURAS (nunca borra facturas historicas)
+    const incomingInvoices = Array.isArray(incoming.invoices) ? incoming.invoices : [];
+    let historyChanged = false;
+
+    for (let i = 0; i < incomingInvoices.length; i += 1) {
+      const doc = incomingInvoices[i];
+      if (!doc || !doc.key || doc.docType !== 'factura') continue;
+      purchasesData.invoices[doc.key] = doc;
+
+      const rate = resolveRateForDate(doc.date, doc.exchangeRate);
+      const lines = Array.isArray(doc.lines) ? doc.lines : [];
+      for (let j = 0; j < lines.length; j += 1) {
+        const line = lines[j];
+        if (!line || !line.code || !(line.unitCostUsd > 0)) continue;
+        const entryId = `compra:${doc.key}:${line.code}:${j}`;
+        if (!productCostHistory[line.code]) productCostHistory[line.code] = [];
+        const arr = productCostHistory[line.code];
+        const existsIdx = arr.findIndex((e) => e.id === entryId);
+
+        const catItem = getCatalogInfoForCode(line.code);
+        const m = computePurchaseMetrics(line, catItem, 10);
+        const record = {
+          id: entryId,
+          date: doc.date,
+          source: 'compra',
+          supplierCode: doc.supplierCode || '',
+          supplierName: doc.supplierName || 'SIN PROVEEDOR',
+          supplierRif: doc.supplierRif || '',
+          docKey: doc.key,
+          docNumber: doc.docNumber || '',
+          controlNumber: doc.controlNumber || '',
+          qty: m.qty,
+          prevCostUsd: m.prevCostUsd,
+          costUsd: m.unitCostUsd,
+          costChangePct: m.costChangePct,
+          ivaPct: m.ivaPct,
+          ivaUsd: m.unitIvaUsd,
+          exchangeRate: rate,
+          costBs: rate > 1 ? round2(m.unitCostUsd * rate) : 0,
+          salePriceBase: m.salePriceBase,
+          salePrice: m.salePrice,
+          catalogUtilityPct: m.catalogUtilityPct,
+          realMarginPct: m.realMarginPct,
+          recordedAt: nowIso,
+        };
+
+        if (existsIdx >= 0) {
+          // Mantener recordedAt original si costo/proveedor no cambio
+          const prev = arr[existsIdx];
+          if (
+            Math.abs((prev.costUsd || 0) - record.costUsd) > 0.0005 ||
+            prev.supplierName !== record.supplierName ||
+            Math.abs((prev.qty || 0) - record.qty) > 0.001
+          ) {
+            arr[existsIdx] = record;
+            historyChanged = true;
+          }
+        } else {
+          arr.push(record);
+          historyChanged = true;
+        }
+      }
+    }
+
+    if (historyChanged) {
+      const codes = Object.keys(productCostHistory);
+      for (let i = 0; i < codes.length; i += 1) {
+        sortCostHistoryArray(productCostHistory[codes[i]]);
+      }
+      saveProductCostHistoryToDisk();
+    }
+
+    // 3. Reemplazar snapshot de OC pendientes
+    purchasesData.pendingOrders = Array.isArray(incoming.pendingOrders)
+      ? incoming.pendingOrders
+      : [];
+
+    // 4. Recalcular metadata
+    const invKeys = Object.keys(purchasesData.invoices);
+    let minDate = '';
+    let maxDate = '';
+    let totalLines = 0;
+    const usedSuppliers = new Set();
+
+    for (let i = 0; i < invKeys.length; i += 1) {
+      const d = purchasesData.invoices[invKeys[i]];
+      if (!d) continue;
+      if (d.date) {
+        if (!minDate || d.date < minDate) minDate = d.date;
+        if (!maxDate || d.date > maxDate) maxDate = d.date;
+      }
+      if (d.supplierCode) usedSuppliers.add(d.supplierCode);
+      else if (d.supplierName) usedSuppliers.add(d.supplierName);
+      totalLines += Array.isArray(d.lines) ? d.lines.length : 0;
+    }
+
+    purchasesData.meta = {
+      totalInvoices: invKeys.length,
+      pendingOrdersCount: purchasesData.pendingOrders.length,
+      suppliersCount: Object.keys(purchasesData.suppliers).length,
+      activeSuppliersCount: usedSuppliers.size,
+      totalLines,
+      minDate,
+      maxDate,
+      importedAt: nowIso,
+    };
+
+    savePurchasesDataToDisk();
+    return purchasesData.meta;
+  }
+
+  function recordCatalogCostChanges(items) {
+    if (!Array.isArray(items) || items.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const mergedRates = getMergedRatesMap();
+    const rateDates = Object.keys(mergedRates).sort();
+    const latestDate =
+      (purchasesData.meta && purchasesData.meta.maxDate) ||
+      (salesData.meta && salesData.meta.maxDate) ||
+      nowIso.slice(0, 10);
+    const latestRate =
+      rateDates.length > 0 ? mergedRates[rateDates[rateDates.length - 1]] || 0 : 0;
+
+    let changed = false;
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (!item || !item.code) continue;
+      const costUsd = round4(Number(item.cost) || 0);
+      if (costUsd <= 0) continue;
+
+      const salePriceBase = round2(
+        Number(item.salePriceBase) > 0 ? Number(item.salePriceBase) : Number(item.salePrice) || 0
+      );
+      const salePrice = round2(Number(item.salePrice) || 0);
+      const catalogUtilityPct = round2(Number(item.utilityPercent) || 0);
+      const realMarginPct =
+        salePriceBase > 0 ? round2(((salePriceBase - costUsd) / costUsd) * 100) : 0;
+
+      if (!productCostHistory[item.code]) {
+        productCostHistory[item.code] = [];
+      }
+      const arr = productCostHistory[item.code];
+      const latest = arr[0] || null;
+
+      if (latest) {
+        const sameCost = Math.abs((Number(latest.costUsd) || 0) - costUsd) <= 0.005;
+        const samePrice = Math.abs((Number(latest.salePriceBase) || 0) - salePriceBase) <= 0.005;
+        // Evitar duplicar si el costo y precio ya coinciden con el ultimo registro
+        if (sameCost && samePrice) continue;
+        // Si ya hay una compra del mismo dia con el mismo costo, no agregar entrada redundante
+        const hasSameDayPurchase = arr.some(
+          (e) =>
+            e.source === 'compra' &&
+            e.date === latestDate &&
+            Math.abs((Number(e.costUsd) || 0) - costUsd) <= 0.005
+        );
+        if (hasSameDayPurchase) continue;
+      }
+
+      const prevCostUsd = latest ? round4(Number(latest.costUsd) || 0) : 0;
+      const costChangePct =
+        prevCostUsd > 0 ? round2(((costUsd - prevCostUsd) / prevCostUsd) * 100) : 0;
+
+      const entryId = `cat:${item.code}:${latestDate}:${round2(costUsd)}:${round2(salePriceBase)}`;
+      if (arr.some((e) => e.id === entryId)) continue;
+
+      arr.unshift({
+        id: entryId,
+        date: latestDate,
+        source: 'a2_catalog',
+        supplierCode: '',
+        supplierName: 'Actualización ficha A2',
+        supplierRif: '',
+        docKey: '',
+        docNumber: 'CAT-A2',
+        controlNumber: '',
+        qty: 0,
+        prevCostUsd,
+        costUsd,
+        costChangePct,
+        ivaPct: item.isExempt ? 0 : round2(Number(item.taxRate) || 0),
+        ivaUsd: item.isExempt ? 0 : round4(costUsd * ((Number(item.taxRate) || 0) / 100)),
+        exchangeRate: latestRate,
+        costBs: latestRate > 1 ? round2(costUsd * latestRate) : 0,
+        salePriceBase,
+        salePrice,
+        catalogUtilityPct,
+        realMarginPct,
+        recordedAt: nowIso,
+      });
+      sortCostHistoryArray(arr);
+      changed = true;
+    }
+
+    if (changed) {
+      saveProductCostHistoryToDisk();
+    }
+  }
+
+  function getFilteredPurchaseInvoices({ startDate, endDate, supplier, condition }) {
+    const keys = Object.keys(purchasesData.invoices);
+    const out = [];
+    const supFilter = supplier && supplier !== 'all' ? String(supplier).trim() : '';
+    const condNorm = condition && condition !== 'all' ? normalizeText(condition) : '';
+
+    for (let i = 0; i < keys.length; i += 1) {
+      const doc = purchasesData.invoices[keys[i]];
+      if (!doc || !doc.date) continue;
+      if (startDate && doc.date < startDate) continue;
+      if (endDate && doc.date > endDate) continue;
+      if (supFilter && doc.supplierCode !== supFilter && doc.supplierName !== supFilter) continue;
+      if (condNorm) {
+        const docCond = normalizeText(doc.condition || '');
+        if (condNorm === 'credito' && !docCond.includes('credit')) continue;
+        if (condNorm === 'contado' && !docCond.includes('contad')) continue;
+      }
+      out.push(doc);
+    }
+
+    out.sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      return String(b.timeStr || '').localeCompare(String(a.timeStr || ''));
+    });
+    return out;
+  }
+
+  function matchesPurchaseAlert(alertLevel, filter) {
+    if (!filter || filter === 'all') return true;
+    if (filter === 'any_alert') {
+      return alertLevel === 'critical' || alertLevel === 'low_margin' || alertLevel === 'cost_up';
+    }
+    if (filter === 'margin_issue') {
+      return alertLevel === 'critical' || alertLevel === 'low_margin';
+    }
+    return alertLevel === filter;
+  }
+
+  function computeAlertPriority(level) {
+    if (level === 'critical') return 0;
+    if (level === 'low_margin') return 1;
+    if (level === 'cost_up') return 2;
+    if (level === 'cost_down') return 3;
+    return 4;
+  }
+
+  function collectPurchaseLineRows({
+    startDate,
+    endDate,
+    supplier,
+    category,
+    deposit,
+    condition,
+    alert,
+    q,
+    threshold,
+  }) {
+    const docs = getFilteredPurchaseInvoices({ startDate, endDate, supplier, condition });
+    const catFilter = category && category !== 'all' ? String(category).trim() : '';
+    const depFilter = deposit && deposit !== 'all' ? String(deposit).trim() : '';
+    const tokens = normalizeText(q || '').split(/\s+/).filter(Boolean);
+
+    const rows = [];
+    for (let i = 0; i < docs.length; i += 1) {
+      const doc = docs[i];
+      const rate = resolveRateForDate(doc.date, doc.exchangeRate);
+      const lines = Array.isArray(doc.lines) ? doc.lines : [];
+      for (let j = 0; j < lines.length; j += 1) {
+        const line = lines[j];
+        if (!line || !line.code) continue;
+        const catItem = getCatalogInfoForCode(line.code);
+        const categoryCode = (catItem && catItem.categoryCode) || 'SIN_CAT';
+        const categoryName = (catItem && catItem.categoryName) || 'SIN CATEGORIA';
+        if (catFilter && categoryCode !== catFilter) continue;
+        if (depFilter && String(line.depositCode || '') !== depFilter && (line.depositName || '') !== depFilter) {
+          continue;
+        }
+
+        const name = (catItem && catItem.name) || line.code;
+        if (tokens.length > 0) {
+          const hay = normalizeText(
+            `${name} ${line.code} ${catItem?.reference || ''} ${categoryName} ${doc.docNumber} ${doc.supplierName} ${doc.supplierRif}`
+          );
+          let ok = true;
+          for (let t = 0; t < tokens.length; t += 1) {
+            if (!hay.includes(tokens[t])) {
+              ok = false;
+              break;
+            }
+          }
+          if (!ok) continue;
+        }
+
+        const m = computePurchaseMetrics(line, catItem, threshold);
+        if (!matchesPurchaseAlert(m.alertLevel, alert)) continue;
+
+        rows.push({
+          rowId: `${doc.key}:${line.code}:${j}`,
+          docKey: doc.key,
+          docNumber: doc.docNumber,
+          controlNumber: doc.controlNumber || '',
+          date: doc.date,
+          supplierCode: doc.supplierCode || '',
+          supplierName: doc.supplierName || 'SIN PROVEEDOR',
+          supplierRif: doc.supplierRif || '',
+          condition: doc.condition || '',
+          depositCode: line.depositCode || 0,
+          depositName: line.depositName || '',
+          exchangeRate: rate,
+          code: line.code,
+          name,
+          categoryCode,
+          categoryName,
+          ...m,
+          lineBaseBs: rate > 1 ? round2(m.lineBaseUsd * rate) : 0,
+          lineIvaBs: rate > 1 ? round2(m.lineIvaUsd * rate) : 0,
+          lineTotalBs: rate > 1 ? round2(m.lineTotalUsd * rate) : 0,
+          projectedSaleBaseBs: rate > 1 ? round2(m.projectedSaleBaseUsd * rate) : 0,
+          projectedSaleTotalBs: rate > 1 ? round2(m.projectedSaleTotalUsd * rate) : 0,
+          projectedProfitBs: rate > 1 ? round2(m.projectedProfitUsd * rate) : 0,
+          unitCostBs: rate > 1 ? round2(m.unitCostUsd * rate) : 0,
+          salePriceBs: rate > 1 ? round2(m.salePrice * rate) : 0,
+        });
+      }
+    }
+    return { rows, docs };
+  }
+
+  function groupPurchaseRowsByProduct(rows, threshold) {
+    const map = new Map();
+    for (let i = 0; i < rows.length; i += 1) {
+      const r = rows[i];
+      let g = map.get(r.code);
+      if (!g) {
+        g = {
+          code: r.code,
+          name: r.name,
+          categoryCode: r.categoryCode,
+          categoryName: r.categoryName,
+          isExempt: r.isExempt,
+          taxRate: r.taxRate,
+          qty: 0,
+          lineBaseUsd: 0,
+          lineIvaUsd: 0,
+          lineTotalUsd: 0,
+          lineBaseBs: 0,
+          lineIvaBs: 0,
+          lineTotalBs: 0,
+          projectedSaleBaseUsd: 0,
+          projectedSaleTotalUsd: 0,
+          projectedProfitUsd: 0,
+          projectedSaleBaseBs: 0,
+          projectedSaleTotalBs: 0,
+          projectedProfitBs: 0,
+          salePriceBase: r.salePriceBase,
+          salePrice: r.salePrice,
+          catalogUtilityPct: r.catalogUtilityPct,
+          prevCostUsd: r.prevCostUsd,
+          lastDate: r.date,
+          lastUnitCostUsd: r.unitCostUsd,
+          lastIvaPct: r.ivaPct,
+          lastRate: r.exchangeRate,
+          supplierSet: new Set(),
+          invoiceSet: new Set(),
+          entriesCount: 0,
+        };
+        map.set(r.code, g);
+      }
+
+      g.qty = round3(g.qty + r.qty);
+      g.lineBaseUsd = round2(g.lineBaseUsd + r.lineBaseUsd);
+      g.lineIvaUsd = round2(g.lineIvaUsd + r.lineIvaUsd);
+      g.lineTotalUsd = round2(g.lineTotalUsd + r.lineTotalUsd);
+      g.lineBaseBs = round2(g.lineBaseBs + r.lineBaseBs);
+      g.lineIvaBs = round2(g.lineIvaBs + r.lineIvaBs);
+      g.lineTotalBs = round2(g.lineTotalBs + r.lineTotalBs);
+      g.projectedSaleBaseUsd = round2(g.projectedSaleBaseUsd + r.projectedSaleBaseUsd);
+      g.projectedSaleTotalUsd = round2(g.projectedSaleTotalUsd + r.projectedSaleTotalUsd);
+      g.projectedProfitUsd = round2(g.projectedProfitUsd + r.projectedProfitUsd);
+      g.projectedSaleBaseBs = round2(g.projectedSaleBaseBs + r.projectedSaleBaseBs);
+      g.projectedSaleTotalBs = round2(g.projectedSaleTotalBs + r.projectedSaleTotalBs);
+      g.projectedProfitBs = round2(g.projectedProfitBs + r.projectedProfitBs);
+      if (r.supplierName) g.supplierSet.add(r.supplierName);
+      if (r.docKey) g.invoiceSet.add(r.docKey);
+      g.entriesCount += 1;
+
+      if (r.date >= g.lastDate) {
+        g.lastDate = r.date;
+        g.prevCostUsd = r.prevCostUsd;
+        g.lastUnitCostUsd = r.unitCostUsd;
+        g.lastIvaPct = r.ivaPct;
+        g.lastRate = r.exchangeRate;
+      }
+    }
+
+    const out = [];
+    for (const g of map.values()) {
+      const avgUnitCostUsd = g.qty > 0 ? round4(g.lineBaseUsd / g.qty) : g.lastUnitCostUsd;
+      const avgUnitIvaUsd = g.qty > 0 ? round4(g.lineIvaUsd / g.qty) : 0;
+      const costChangePct =
+        g.prevCostUsd > 0 ? round2(((g.lastUnitCostUsd - g.prevCostUsd) / g.prevCostUsd) * 100) : 0;
+      const realMarginPct =
+        avgUnitCostUsd > 0 && g.salePriceBase > 0
+          ? round2(((g.salePriceBase - avgUnitCostUsd) / avgUnitCostUsd) * 100)
+          : g.salePriceBase <= 0
+            ? -100
+            : 0;
+      const unitProfitUsd = g.salePriceBase > 0 ? round4(g.salePriceBase - avgUnitCostUsd) : 0;
+
+      let alertLevel = 'ok';
+      if (g.salePriceBase <= 0 || realMarginPct <= 0) alertLevel = 'critical';
+      else if (realMarginPct < threshold) alertLevel = 'low_margin';
+      else if (costChangePct > 0.5) alertLevel = 'cost_up';
+      else if (costChangePct < -0.5) alertLevel = 'cost_down';
+
+      const targetMargin = Math.max(g.catalogUtilityPct > 0 ? g.catalogUtilityPct : 0, threshold);
+      const mult = g.isExempt ? 1 : 1 + (g.taxRate || 0) / 100;
+      const suggestedSaleBaseUsd = round2(g.lastUnitCostUsd * (1 + targetMargin / 100));
+      const suggestedPvpUsd = round2(suggestedSaleBaseUsd * mult);
+
+      out.push({
+        code: g.code,
+        name: g.name,
+        categoryCode: g.categoryCode,
+        categoryName: g.categoryName,
+        isExempt: g.isExempt,
+        taxRate: g.taxRate,
+        qty: g.qty,
+        prevCostUsd: g.prevCostUsd,
+        unitCostUsd: avgUnitCostUsd,
+        lastUnitCostUsd: g.lastUnitCostUsd,
+        costChangePct,
+        ivaPct: g.lastIvaPct,
+        unitIvaUsd: avgUnitIvaUsd,
+        lineBaseUsd: g.lineBaseUsd,
+        lineIvaUsd: g.lineIvaUsd,
+        lineTotalUsd: g.lineTotalUsd,
+        lineBaseBs: g.lineBaseBs,
+        lineIvaBs: g.lineIvaBs,
+        lineTotalBs: g.lineTotalBs,
+        salePriceBase: g.salePriceBase,
+        salePrice: g.salePrice,
+        salePriceBs: g.lastRate > 1 ? round2(g.salePrice * g.lastRate) : 0,
+        unitCostBs: g.lastRate > 1 ? round2(avgUnitCostUsd * g.lastRate) : 0,
+        catalogUtilityPct: g.catalogUtilityPct,
+        realMarginPct,
+        unitProfitUsd,
+        projectedSaleBaseUsd: g.projectedSaleBaseUsd,
+        projectedSaleTotalUsd: g.projectedSaleTotalUsd,
+        projectedProfitUsd: g.projectedProfitUsd,
+        projectedSaleBaseBs: g.projectedSaleBaseBs,
+        projectedSaleTotalBs: g.projectedSaleTotalBs,
+        projectedProfitBs: g.projectedProfitBs,
+        alertLevel,
+        targetMargin,
+        suggestedSaleBaseUsd,
+        suggestedPvpUsd,
+        suppliers: Array.from(g.supplierSet),
+        invoicesCount: g.invoiceSet.size,
+        entriesCount: g.entriesCount,
+        lastDate: g.lastDate,
+        exchangeRate: g.lastRate,
+      });
+    }
+
+    out.sort((a, b) => b.lineBaseUsd - a.lineBaseUsd);
+    return out;
+  }
+
+  function computePurchaseTotals(rows, groupedItems) {
+    const invSet = new Set();
+    const supSet = new Set();
+    let totalQty = 0;
+    let totalBaseUsd = 0;
+    let totalIvaUsd = 0;
+    let totalWithIvaUsd = 0;
+    let totalBaseBs = 0;
+    let totalIvaBs = 0;
+    let totalWithIvaBs = 0;
+    let projectedSaleBaseUsd = 0;
+    let projectedSaleTotalUsd = 0;
+    let projectedProfitUsd = 0;
+    let projectedSaleBaseBs = 0;
+    let projectedProfitBs = 0;
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const r = rows[i];
+      if (r.docKey) invSet.add(r.docKey);
+      if (r.supplierName) supSet.add(r.supplierName);
+      totalQty += r.qty;
+      totalBaseUsd += r.lineBaseUsd;
+      totalIvaUsd += r.lineIvaUsd;
+      totalWithIvaUsd += r.lineTotalUsd;
+      totalBaseBs += r.lineBaseBs;
+      totalIvaBs += r.lineIvaBs;
+      totalWithIvaBs += r.lineTotalBs;
+      projectedSaleBaseUsd += r.projectedSaleBaseUsd;
+      projectedSaleTotalUsd += r.projectedSaleTotalUsd;
+      projectedProfitUsd += r.projectedProfitUsd;
+      projectedSaleBaseBs += r.projectedSaleBaseBs;
+      projectedProfitBs += r.projectedProfitBs;
+    }
+
+    let criticalCount = 0;
+    let lowMarginCount = 0;
+    let costUpCount = 0;
+    let costDownCount = 0;
+    for (let i = 0; i < groupedItems.length; i += 1) {
+      const lv = groupedItems[i].alertLevel;
+      if (lv === 'critical') criticalCount += 1;
+      else if (lv === 'low_margin') lowMarginCount += 1;
+      else if (lv === 'cost_up') costUpCount += 1;
+      else if (lv === 'cost_down') costDownCount += 1;
+    }
+
+    const avgRealMarginPct =
+      totalBaseUsd > 0 ? round2((projectedProfitUsd / totalBaseUsd) * 100) : 0;
+
+    return {
+      productsCount: groupedItems.length,
+      linesCount: rows.length,
+      invoicesCount: invSet.size,
+      suppliersCount: supSet.size,
+      totalQty: round3(totalQty),
+      totalBaseUsd: round2(totalBaseUsd),
+      totalIvaUsd: round2(totalIvaUsd),
+      totalWithIvaUsd: round2(totalWithIvaUsd),
+      totalBaseBs: round2(totalBaseBs),
+      totalIvaBs: round2(totalIvaBs),
+      totalWithIvaBs: round2(totalWithIvaBs),
+      projectedSaleBaseUsd: round2(projectedSaleBaseUsd),
+      projectedSaleTotalUsd: round2(projectedSaleTotalUsd),
+      projectedProfitUsd: round2(projectedProfitUsd),
+      projectedSaleBaseBs: round2(projectedSaleBaseBs),
+      projectedProfitBs: round2(projectedProfitBs),
+      avgRealMarginPct,
+      criticalCount,
+      lowMarginCount,
+      costUpCount,
+      costDownCount,
+    };
+  }
+
+  function buildPurchaseDocSummary(doc, threshold) {
+    const rate = resolveRateForDate(doc.date, doc.exchangeRate);
+    const lines = Array.isArray(doc.lines) ? doc.lines : [];
+    let totalQty = 0;
+    let linesBaseUsd = 0;
+    let linesIvaUsd = 0;
+    let projectedSaleBaseUsd = 0;
+    let alertsCount = 0;
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const l = lines[i];
+      totalQty += Number(l.qty) || 0;
+      linesBaseUsd += Number(l.lineBaseUsd) || 0;
+      linesIvaUsd += Number(l.lineIvaUsd) || 0;
+      const catItem = getCatalogInfoForCode(l.code);
+      const m = computePurchaseMetrics(l, catItem, threshold);
+      projectedSaleBaseUsd += m.projectedSaleBaseUsd;
+      if (m.alertLevel === 'critical' || m.alertLevel === 'low_margin') alertsCount += 1;
+    }
+
+    const baseUsd = doc.brutoUsd > 0 ? round2(doc.brutoUsd) : round2(linesBaseUsd);
+    const ivaUsd = doc.ivaUsd > 0 ? round2(doc.ivaUsd) : round2(linesIvaUsd);
+    const totalUsd = doc.netoUsd > 0 ? round2(doc.netoUsd) : round2(baseUsd + ivaUsd);
+    const baseImpUsd = round2(doc.baseImpUsd || 0);
+    const exemptUsd = round2(Math.max(0, baseUsd - baseImpUsd));
+    const baseBs = rate > 1 ? round2(baseUsd * rate) : round2(doc.brutoBs || 0);
+    const ivaBs = rate > 1 ? round2(ivaUsd * rate) : round2(doc.ivaBs || 0);
+    const totalBs = rate > 1 ? round2(totalUsd * rate) : round2(doc.netoBs || 0);
+    const projectedProfitUsd = round2(projectedSaleBaseUsd - linesBaseUsd);
+    const avgMarginPct =
+      linesBaseUsd > 0 ? round2((projectedProfitUsd / linesBaseUsd) * 100) : 0;
+
+    return {
+      key: doc.key,
+      auto: doc.auto,
+      docType: doc.docType,
+      status: doc.status,
+      docNumber: doc.docNumber,
+      controlNumber: doc.controlNumber || '',
+      originDoc: doc.originDoc || '',
+      date: doc.date,
+      timeStr: doc.timeStr || '',
+      supplierCode: doc.supplierCode || '',
+      supplierName: doc.supplierName || 'SIN PROVEEDOR',
+      supplierRif: doc.supplierRif || '',
+      condition: doc.condition || '',
+      userName: doc.userName || '',
+      machineName: doc.machineName || '',
+      currency: doc.currency || 'USD',
+      exchangeRate: rate,
+      itemsCount: lines.length,
+      expectedItems: doc.expectedItems || lines.length,
+      totalQty: round3(totalQty),
+      baseUsd,
+      baseImpUsd,
+      exemptUsd,
+      ivaUsd,
+      discountUsd: round2(doc.discountUsd || 0),
+      freightUsd: round2(doc.freightUsd || 0),
+      totalUsd,
+      baseBs,
+      ivaBs,
+      totalBs,
+      projectedSaleBaseUsd: round2(projectedSaleBaseUsd),
+      projectedProfitUsd,
+      avgMarginPct,
+      alertsCount,
+    };
+  }
+
+  function buildPurchaseBreakdowns(rows, totalBaseUsd) {
+    const supMap = new Map();
+    const catMap = new Map();
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const r = rows[i];
+      const supKey = r.supplierCode || r.supplierName || 'SIN_PROV';
+      let s = supMap.get(supKey);
+      if (!s) {
+        s = {
+          key: supKey,
+          code: r.supplierCode || '',
+          name: r.supplierName || 'SIN PROVEEDOR',
+          rif: r.supplierRif || '',
+          invoiceSet: new Set(),
+          productSet: new Set(),
+          totalQty: 0,
+          baseUsd: 0,
+          ivaUsd: 0,
+          totalUsd: 0,
+          baseBs: 0,
+          ivaBs: 0,
+          totalBs: 0,
+          projectedSaleBaseUsd: 0,
+          projectedProfitUsd: 0,
+          alertsCount: 0,
+        };
+        supMap.set(supKey, s);
+      }
+      s.invoiceSet.add(r.docKey);
+      s.productSet.add(r.code);
+      s.totalQty += r.qty;
+      s.baseUsd += r.lineBaseUsd;
+      s.ivaUsd += r.lineIvaUsd;
+      s.totalUsd += r.lineTotalUsd;
+      s.baseBs += r.lineBaseBs;
+      s.ivaBs += r.lineIvaBs;
+      s.totalBs += r.lineTotalBs;
+      s.projectedSaleBaseUsd += r.projectedSaleBaseUsd;
+      s.projectedProfitUsd += r.projectedProfitUsd;
+      if (r.alertLevel === 'critical' || r.alertLevel === 'low_margin') s.alertsCount += 1;
+
+      const cKey = r.categoryCode || 'SIN_CAT';
+      let c = catMap.get(cKey);
+      if (!c) {
+        c = {
+          key: cKey,
+          code: cKey,
+          name: r.categoryName || 'SIN CATEGORIA',
+          invoiceSet: new Set(),
+          productSet: new Set(),
+          totalQty: 0,
+          baseUsd: 0,
+          ivaUsd: 0,
+          totalUsd: 0,
+          baseBs: 0,
+          ivaBs: 0,
+          totalBs: 0,
+          projectedSaleBaseUsd: 0,
+          projectedProfitUsd: 0,
+          alertsCount: 0,
+        };
+        catMap.set(cKey, c);
+      }
+      c.invoiceSet.add(r.docKey);
+      c.productSet.add(r.code);
+      c.totalQty += r.qty;
+      c.baseUsd += r.lineBaseUsd;
+      c.ivaUsd += r.lineIvaUsd;
+      c.totalUsd += r.lineTotalUsd;
+      c.baseBs += r.lineBaseBs;
+      c.ivaBs += r.lineIvaBs;
+      c.totalBs += r.lineTotalBs;
+      c.projectedSaleBaseUsd += r.projectedSaleBaseUsd;
+      c.projectedProfitUsd += r.projectedProfitUsd;
+      if (r.alertLevel === 'critical' || r.alertLevel === 'low_margin') c.alertsCount += 1;
+    }
+
+    const finalize = (map) =>
+      Array.from(map.values())
+        .map((x) => ({
+          key: x.key,
+          code: x.code,
+          name: x.name,
+          rif: x.rif || '',
+          invoicesCount: x.invoiceSet.size,
+          productsCount: x.productSet.size,
+          totalQty: round3(x.totalQty),
+          baseUsd: round2(x.baseUsd),
+          ivaUsd: round2(x.ivaUsd),
+          totalUsd: round2(x.totalUsd),
+          baseBs: round2(x.baseBs),
+          ivaBs: round2(x.ivaBs),
+          totalBs: round2(x.totalBs),
+          projectedSaleBaseUsd: round2(x.projectedSaleBaseUsd),
+          projectedProfitUsd: round2(x.projectedProfitUsd),
+          avgMarginPct: x.baseUsd > 0 ? round2((x.projectedProfitUsd / x.baseUsd) * 100) : 0,
+          sharePct: totalBaseUsd > 0 ? round2((x.baseUsd / totalBaseUsd) * 100) : 0,
+          alertsCount: x.alertsCount,
+        }))
+        .sort((a, b) => b.baseUsd - a.baseUsd);
+
+    return {
+      bySupplier: finalize(supMap),
+      byCategory: finalize(catMap),
+    };
+  }
+
+  function getLatestEffectiveRate() {
+    const merged = getMergedRatesMap();
+    const keys = Object.keys(merged).sort();
+    if (keys.length === 0) return 0;
+    return merged[keys[keys.length - 1]] || 0;
+  }
+
+  function aggregatePurchasesByCode(startDate, endDate) {
+    const map = new Map();
+    const docs = getFilteredPurchaseInvoices({ startDate, endDate });
+    for (let i = 0; i < docs.length; i += 1) {
+      const doc = docs[i];
+      const lines = Array.isArray(doc.lines) ? doc.lines : [];
+      for (let j = 0; j < lines.length; j += 1) {
+        const l = lines[j];
+        if (!l || !l.code) continue;
+        let agg = map.get(l.code);
+        if (!agg) {
+          agg = { qty: 0, baseUsd: 0, invoices: new Set(), suppliers: new Set() };
+          map.set(l.code, agg);
+        }
+        agg.qty += Number(l.qty) || 0;
+        agg.baseUsd += Number(l.lineBaseUsd) || 0;
+        agg.invoices.add(doc.key);
+        if (doc.supplierName) agg.suppliers.add(doc.supplierName);
+      }
+    }
+    return map;
+  }
+
+  function aggregateSalesByCode(startDate, endDate) {
+    const map = new Map();
+    const days = Object.keys(salesData.byDay || {});
+    for (let i = 0; i < days.length; i += 1) {
+      const d = days[i];
+      if (startDate && d < startDate) continue;
+      if (endDate && d > endDate) continue;
+      const dayBucket = salesData.byDay[d];
+      if (!dayBucket || typeof dayBucket !== 'object') continue;
+      const codes = Object.keys(dayBucket);
+      for (let j = 0; j < codes.length; j += 1) {
+        const code = codes[j];
+        const row = dayBucket[code];
+        if (!Array.isArray(row)) continue;
+        let agg = map.get(code);
+        if (!agg) {
+          agg = { cajaQty: 0, notaQty: 0, usd: 0, bs: 0, lastDate: '' };
+          map.set(code, agg);
+        }
+        const cQty = Number(row[0]) || 0;
+        const nQty = Number(row[1]) || 0;
+        const cUsd = Number(row[2]) || 0;
+        const nUsd = Number(row[3]) || 0;
+        const cBs = Number(row[4]) || 0;
+        const nBs = Number(row[7]) || 0;
+        agg.cajaQty += cQty;
+        agg.notaQty += nQty;
+        agg.usd += cUsd + nUsd;
+        agg.bs += cBs + nBs;
+        if (d > agg.lastDate) agg.lastDate = d;
+      }
+    }
+    return map;
+  }
+
+  function buildProductMasterList({
+    startDate,
+    endDate,
+    category,
+    supplier,
+    activity,
+    q,
+    threshold,
+    sortBy,
+  }) {
+    const thr = Number.isFinite(threshold) && threshold >= 0 ? threshold : 10;
+    const catFilter = category && category !== 'all' ? String(category).trim() : '';
+    const supFilter = supplier && supplier !== 'all' ? String(supplier).trim() : '';
+    const actFilter = activity || 'all';
+    const tokens = normalizeText(q || '').split(/\s+/).filter(Boolean);
+    const latestRate = getLatestEffectiveRate();
+
+    const purchasesAgg = aggregatePurchasesByCode(startDate, endDate);
+    const salesAgg = aggregateSalesByCode(startDate, endDate);
+
+    // Unir catalogo actual + codigos historicos con actividad o historial
+    const allCodes = new Set();
+    for (let i = 0; i < a2Index.length; i += 1) allCodes.add(a2Index[i].item.code);
+    for (const code of purchasesAgg.keys()) allCodes.add(code);
+    for (const code of salesAgg.keys()) allCodes.add(code);
+    const histKeys = Object.keys(productCostHistory);
+    for (let i = 0; i < histKeys.length; i += 1) allCodes.add(histKeys[i]);
+
+    const categoryMap = new Map();
+    const supplierMap = new Map();
+    const items = [];
+
+    let withPurchasesCount = 0;
+    let withSalesCount = 0;
+    let withHistoryCount = 0;
+    let alertsCount = 0;
+
+    for (const code of allCodes) {
+      const catItem = getCatalogInfoForCode(code);
+      if (!catItem) continue;
+
+      const histArr = Array.isArray(productCostHistory[code]) ? productCostHistory[code] : [];
+      const purchaseEntries = histArr.filter((e) => e.source === 'compra');
+      const latestHist = histArr[0] || null;
+      const latestPurchaseHist = purchaseEntries[0] || null;
+      const prevHist = histArr[1] || null;
+
+      const supNamesSet = new Set();
+      const supCodesSet = new Set();
+      for (let i = 0; i < purchaseEntries.length; i += 1) {
+        if (purchaseEntries[i].supplierName) supNamesSet.add(purchaseEntries[i].supplierName);
+        if (purchaseEntries[i].supplierCode) supCodesSet.add(purchaseEntries[i].supplierCode);
+        if (purchaseEntries[i].supplierCode || purchaseEntries[i].supplierName) {
+          const sk = purchaseEntries[i].supplierCode || purchaseEntries[i].supplierName;
+          if (!supplierMap.has(sk)) {
+            supplierMap.set(sk, {
+              code: purchaseEntries[i].supplierCode || '',
+              name: purchaseEntries[i].supplierName,
+            });
+          }
+        }
+      }
+
+      if (catItem.categoryCode) {
+        const cm = categoryMap.get(catItem.categoryCode);
+        if (cm) cm.count += 1;
+        else categoryMap.set(catItem.categoryCode, { code: catItem.categoryCode, name: catItem.categoryName, count: 1 });
+      }
+
+      if (catFilter && catItem.categoryCode !== catFilter) continue;
+      if (supFilter && !supCodesSet.has(supFilter) && !supNamesSet.has(supFilter)) continue;
+
+      const pAgg = purchasesAgg.get(code);
+      const sAgg = salesAgg.get(code);
+
+      const costUsd = round4(
+        (latestPurchaseHist && latestPurchaseHist.costUsd > 0
+          ? latestPurchaseHist.costUsd
+          : catItem.cost) || 0
+      );
+      const prevCostUsd = round4(
+        (latestPurchaseHist && latestPurchaseHist.prevCostUsd > 0
+          ? latestPurchaseHist.prevCostUsd
+          : prevHist && prevHist.costUsd > 0
+            ? prevHist.costUsd
+            : 0) || 0
+      );
+      const costChangePct =
+        prevCostUsd > 0 && costUsd > 0
+          ? round2(((costUsd - prevCostUsd) / prevCostUsd) * 100)
+          : 0;
+      const mult = catItem.isExempt ? 1 : 1 + (catItem.taxRate || 0) / 100;
+      const salePriceBase = round2(
+        catItem.salePriceBase > 0
+          ? catItem.salePriceBase
+          : catItem.salePrice > 0
+            ? catItem.salePrice / mult
+            : 0
+      );
+      const salePrice = round2(catItem.salePrice > 0 ? catItem.salePrice : salePriceBase * mult);
+      const catalogUtilityPct = round2(Number(catItem.utilityPercent) || 0);
+      const realMarginPct =
+        costUsd > 0 && salePriceBase > 0
+          ? round2(((salePriceBase - costUsd) / costUsd) * 100)
+          : costUsd > 0 && salePriceBase <= 0
+            ? -100
+            : 0;
+
+      let alertLevel = 'ok';
+      if (costUsd > 0) {
+        if (salePriceBase <= 0 || realMarginPct <= 0) alertLevel = 'critical';
+        else if (realMarginPct < thr) alertLevel = 'low_margin';
+        else if (costChangePct > 0.5) alertLevel = 'cost_up';
+        else if (costChangePct < -0.5) alertLevel = 'cost_down';
+      }
+
+      const purchasedQty = round3(pAgg ? pAgg.qty : 0);
+      const purchasedBaseUsd = round2(pAgg ? pAgg.baseUsd : 0);
+      const soldCajaQty = round3(sAgg ? sAgg.cajaQty : 0);
+      const soldNotaQty = round3(sAgg ? sAgg.notaQty : 0);
+      const soldTotalQty = round3(soldCajaQty + soldNotaQty);
+      const soldUsd = round2(sAgg ? sAgg.usd : 0);
+      const soldBs = round2(sAgg ? sAgg.bs : 0);
+
+      if (purchasedQty > 0) withPurchasesCount += 1;
+      if (soldTotalQty > 0) withSalesCount += 1;
+      if (histArr.length > 0) withHistoryCount += 1;
+      if (alertLevel === 'critical' || alertLevel === 'low_margin') alertsCount += 1;
+
+      if (actFilter === 'purchased' && purchasedQty <= 0) continue;
+      if (actFilter === 'sold' && soldTotalQty <= 0) continue;
+      if (actFilter === 'with_history' && histArr.length === 0) continue;
+      if (actFilter === 'alerts' && alertLevel !== 'critical' && alertLevel !== 'low_margin' && alertLevel !== 'cost_up') {
+        continue;
+      }
+
+      if (tokens.length > 0) {
+        const hay = normalizeText(
+          `${catItem.name} ${code} ${catItem.reference || ''} ${catItem.brand || ''} ${catItem.categoryName} ${Array.from(supNamesSet).join(' ')}`
+        );
+        let ok = true;
+        for (let t = 0; t < tokens.length; t += 1) {
+          if (!hay.includes(tokens[t])) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) continue;
+      }
+
+      items.push({
+        code,
+        reference: catItem.reference || '',
+        name: catItem.name || code,
+        brand: catItem.brand || '',
+        categoryCode: catItem.categoryCode || 'SIN_CAT',
+        categoryName: catItem.categoryName || 'SIN CATEGORIA',
+        isVerdura: Boolean(catItem.isVerdura),
+        isExempt: catItem.isExempt !== false,
+        taxRate: round2(Number(catItem.taxRate) || 0),
+        costUsd,
+        costBs: latestRate > 1 ? round2(costUsd * latestRate) : 0,
+        prevCostUsd,
+        costChangePct,
+        lastSupplierCode: latestPurchaseHist ? latestPurchaseHist.supplierCode : '',
+        lastSupplierName: latestPurchaseHist
+          ? latestPurchaseHist.supplierName
+          : latestHist
+            ? latestHist.supplierName
+            : '',
+        lastCostDate: latestPurchaseHist
+          ? latestPurchaseHist.date
+          : latestHist
+            ? latestHist.date
+            : '',
+        suppliersCount: supNamesSet.size,
+        costHistoryCount: histArr.length,
+        catalogUtilityPct,
+        realMarginPct,
+        salePriceBase,
+        salePrice,
+        salePriceBs: latestRate > 1 ? round2(salePrice * latestRate) : 0,
+        alertLevel,
+        purchasedQty,
+        purchasedBaseUsd,
+        soldCajaQty,
+        soldNotaQty,
+        soldTotalQty,
+        soldUsd,
+        soldBs,
+        lastSaleDate: sAgg ? sAgg.lastDate : '',
+      });
+    }
+
+    const mode = sortBy || 'name';
+    items.sort((a, b) => {
+      if (mode === 'cost_desc') return b.costUsd - a.costUsd;
+      if (mode === 'margin_asc') return a.realMarginPct - b.realMarginPct;
+      if (mode === 'purchased_desc') return b.purchasedBaseUsd - a.purchasedBaseUsd;
+      if (mode === 'sold_desc') return b.soldUsd - a.soldUsd;
+      if (mode === 'history_desc') return b.costHistoryCount - a.costHistoryCount;
+      return a.name.localeCompare(b.name, 'es');
+    });
+
+    return {
+      items,
+      summary: {
+        totalCatalog: allCodes.size,
+        withPurchasesCount,
+        withSalesCount,
+        withHistoryCount,
+        alertsCount,
+      },
+      categories: Array.from(categoryMap.values()).sort((a, b) => b.count - a.count),
+      suppliers: Array.from(supplierMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'es')),
+      latestRate,
+    };
+  }
+
+  // ---- Endpoints REST de Compras ----
+  app.get('/api/purchases/meta', (_req, res) => {
+    res.json(purchasesData.meta || null);
+  });
+
+  app.get('/api/purchases/filters', (_req, res) => {
+    const keys = Object.keys(purchasesData.invoices);
+    const supMap = new Map();
+    const catMap = new Map();
+    const depMap = new Map();
+    const dateSet = new Set();
+
+    for (let i = 0; i < keys.length; i += 1) {
+      const doc = purchasesData.invoices[keys[i]];
+      if (!doc) continue;
+      if (doc.date) dateSet.add(doc.date);
+      const sk = doc.supplierCode || doc.supplierName;
+      if (sk && !supMap.has(sk)) {
+        supMap.set(sk, { code: doc.supplierCode || sk, name: doc.supplierName || sk, rif: doc.supplierRif || '' });
+      }
+      const lines = Array.isArray(doc.lines) ? doc.lines : [];
+      for (let j = 0; j < lines.length; j += 1) {
+        const l = lines[j];
+        if (!l) continue;
+        const cat = getCatalogInfoForCode(l.code);
+        const ck = (cat && cat.categoryCode) || 'SIN_CAT';
+        const cn = (cat && cat.categoryName) || 'SIN CATEGORIA';
+        if (!catMap.has(ck)) catMap.set(ck, { code: ck, name: cn });
+        if (l.depositCode > 0 && !depMap.has(String(l.depositCode))) {
+          depMap.set(String(l.depositCode), {
+            code: String(l.depositCode),
+            name: l.depositName || `Depósito #${l.depositCode}`,
+          });
+        }
+      }
+    }
+
+    const availableDates = Array.from(dateSet).sort();
+    res.json({
+      suppliers: Array.from(supMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'es')),
+      categories: Array.from(catMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'es')),
+      deposits: Array.from(depMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'es')),
+      availableDates,
+      minDate: availableDates[0] || '',
+      maxDate: availableDates[availableDates.length - 1] || '',
+    });
+  });
+
+  app.get('/api/purchases/summary', (req, res) => {
+    const startDate = String(req.query.startDate || '').trim();
+    const endDate = String(req.query.endDate || '').trim();
+    const supplier = String(req.query.supplier || 'all').trim();
+    const category = String(req.query.category || 'all').trim();
+    const deposit = String(req.query.deposit || 'all').trim();
+    const condition = String(req.query.condition || 'all').trim();
+    const alert = String(req.query.alert || 'all').trim();
+    const q = String(req.query.q || '').trim();
+    const groupBy = String(req.query.groupBy || 'product').trim() === 'line' ? 'line' : 'product';
+    const thresholdRaw = Number(req.query.threshold);
+    const threshold = Number.isFinite(thresholdRaw) && thresholdRaw >= 0 ? thresholdRaw : 10;
+    const rawLimit = Number.parseInt(String(req.query.limit || '50'), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, rawLimit)) : 50;
+    const rawPage = Number.parseInt(String(req.query.page || '1'), 10);
+    const reqPage = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+
+    const { rows } = collectPurchaseLineRows({
+      startDate,
+      endDate,
+      supplier,
+      category,
+      deposit,
+      condition,
+      alert,
+      q,
+      threshold,
+    });
+    const grouped = groupPurchaseRowsByProduct(rows, threshold);
+    const totals = computePurchaseTotals(rows, grouped);
+    const dataset = groupBy === 'line' ? rows : grouped;
+    const total = dataset.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const page = Math.min(reqPage, totalPages);
+    const start = (page - 1) * limit;
+
+    res.json({
+      items: dataset.slice(start, start + limit),
+      total,
+      page,
+      totalPages,
+      limit,
+      groupBy,
+      totals,
+    });
+  });
+
+  app.get('/api/purchases/docs', (req, res) => {
+    const startDate = String(req.query.startDate || '').trim();
+    const endDate = String(req.query.endDate || '').trim();
+    const supplier = String(req.query.supplier || 'all').trim();
+    const condition = String(req.query.condition || 'all').trim();
+    const docType = String(req.query.docType || 'factura').trim();
+    const q = String(req.query.q || '').trim();
+    const tokens = normalizeText(q).split(/\s+/).filter(Boolean);
+    const thresholdRaw = Number(req.query.threshold);
+    const threshold = Number.isFinite(thresholdRaw) && thresholdRaw >= 0 ? thresholdRaw : 10;
+    const rawLimit = Number.parseInt(String(req.query.limit || '50'), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, rawLimit)) : 50;
+    const rawPage = Number.parseInt(String(req.query.page || '1'), 10);
+    const reqPage = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+
+    const sourceDocs =
+      docType === 'orden_pendiente'
+        ? purchasesData.pendingOrders.slice().sort((a, b) => b.date.localeCompare(a.date))
+        : getFilteredPurchaseInvoices({ startDate, endDate, supplier, condition });
+
+    const summaries = [];
+    for (let i = 0; i < sourceDocs.length; i += 1) {
+      const doc = sourceDocs[i];
+      if (docType === 'orden_pendiente') {
+        if (supplier && supplier !== 'all' && doc.supplierCode !== supplier && doc.supplierName !== supplier) continue;
+      }
+      if (tokens.length > 0) {
+        const hay = normalizeText(
+          `${doc.docNumber} ${doc.controlNumber || ''} ${doc.originDoc || ''} ${doc.supplierName} ${doc.supplierRif || ''}`
+        );
+        let ok = true;
+        for (let t = 0; t < tokens.length; t += 1) {
+          if (!hay.includes(tokens[t])) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) continue;
+      }
+      summaries.push(buildPurchaseDocSummary(doc, threshold));
+    }
+
+    let totalBaseUsd = 0;
+    let totalIvaUsd = 0;
+    let totalUsd = 0;
+    let totalBaseBs = 0;
+    let totalIvaBs = 0;
+    let totalBs = 0;
+    let totalQty = 0;
+    for (let i = 0; i < summaries.length; i += 1) {
+      totalBaseUsd += summaries[i].baseUsd;
+      totalIvaUsd += summaries[i].ivaUsd;
+      totalUsd += summaries[i].totalUsd;
+      totalBaseBs += summaries[i].baseBs;
+      totalIvaBs += summaries[i].ivaBs;
+      totalBs += summaries[i].totalBs;
+      totalQty += summaries[i].totalQty;
+    }
+
+    const total = summaries.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const page = Math.min(reqPage, totalPages);
+    const start = (page - 1) * limit;
+
+    res.json({
+      items: summaries.slice(start, start + limit),
+      total,
+      page,
+      totalPages,
+      limit,
+      totals: {
+        docsCount: total,
+        totalQty: round3(totalQty),
+        baseUsd: round2(totalBaseUsd),
+        ivaUsd: round2(totalIvaUsd),
+        totalUsd: round2(totalUsd),
+        baseBs: round2(totalBaseBs),
+        ivaBs: round2(totalIvaBs),
+        totalBs: round2(totalBs),
+      },
+    });
+  });
+
+  app.get('/api/purchases/docs/:key', (req, res) => {
+    const key = String(req.params.key || '').trim();
+    const thresholdRaw = Number(req.query.threshold);
+    const threshold = Number.isFinite(thresholdRaw) && thresholdRaw >= 0 ? thresholdRaw : 10;
+
+    let doc = purchasesData.invoices[key] || null;
+    if (!doc) {
+      doc = purchasesData.pendingOrders.find((o) => o.key === key) || null;
+    }
+    if (!doc) {
+      return res.status(404).json({ error: 'Documento de compra no encontrado.' });
+    }
+
+    const summary = buildPurchaseDocSummary(doc, threshold);
+    const rate = summary.exchangeRate;
+    const lines = (Array.isArray(doc.lines) ? doc.lines : []).map((l, idx) => {
+      const catItem = getCatalogInfoForCode(l.code);
+      const m = computePurchaseMetrics(l, catItem, threshold);
+      return {
+        rowId: `${doc.key}:${l.code}:${idx}`,
+        code: l.code,
+        name: (catItem && catItem.name) || l.code,
+        categoryCode: (catItem && catItem.categoryCode) || 'SIN_CAT',
+        categoryName: (catItem && catItem.categoryName) || 'SIN CATEGORIA',
+        depositCode: l.depositCode || 0,
+        depositName: l.depositName || '',
+        ...m,
+        unitCostBs: rate > 1 ? round2(m.unitCostUsd * rate) : 0,
+        lineBaseBs: rate > 1 ? round2(m.lineBaseUsd * rate) : 0,
+        lineIvaBs: rate > 1 ? round2(m.lineIvaUsd * rate) : 0,
+        lineTotalBs: rate > 1 ? round2(m.lineTotalUsd * rate) : 0,
+        salePriceBs: rate > 1 ? round2(m.salePrice * rate) : 0,
+        projectedSaleBaseBs: rate > 1 ? round2(m.projectedSaleBaseUsd * rate) : 0,
+        projectedProfitBs: rate > 1 ? round2(m.projectedProfitUsd * rate) : 0,
+      };
+    });
+
+    return res.json({
+      ...summary,
+      lines,
+    });
+  });
+
+  app.get('/api/purchases/breakdown', (req, res) => {
+    const startDate = String(req.query.startDate || '').trim();
+    const endDate = String(req.query.endDate || '').trim();
+    const supplier = String(req.query.supplier || 'all').trim();
+    const category = String(req.query.category || 'all').trim();
+    const deposit = String(req.query.deposit || 'all').trim();
+    const condition = String(req.query.condition || 'all').trim();
+    const thresholdRaw = Number(req.query.threshold);
+    const threshold = Number.isFinite(thresholdRaw) && thresholdRaw >= 0 ? thresholdRaw : 10;
+
+    const { rows } = collectPurchaseLineRows({
+      startDate,
+      endDate,
+      supplier,
+      category,
+      deposit,
+      condition,
+      alert: 'all',
+      q: '',
+      threshold,
+    });
+    const grouped = groupPurchaseRowsByProduct(rows, threshold);
+    const totals = computePurchaseTotals(rows, grouped);
+    const { bySupplier, byCategory } = buildPurchaseBreakdowns(rows, totals.totalBaseUsd);
+
+    res.json({ bySupplier, byCategory, totals });
+  });
+
+  app.get('/api/purchases/alerts', (req, res) => {
+    const startDate = String(req.query.startDate || '').trim();
+    const endDate = String(req.query.endDate || '').trim();
+    const supplier = String(req.query.supplier || 'all').trim();
+    const category = String(req.query.category || 'all').trim();
+    const q = String(req.query.q || '').trim();
+    const thresholdRaw = Number(req.query.threshold);
+    const threshold = Number.isFinite(thresholdRaw) && thresholdRaw >= 0 ? thresholdRaw : 10;
+
+    const { rows } = collectPurchaseLineRows({
+      startDate,
+      endDate,
+      supplier,
+      category,
+      deposit: 'all',
+      condition: 'all',
+      alert: 'all',
+      q,
+      threshold,
+    });
+    const grouped = groupPurchaseRowsByProduct(rows, threshold);
+    const alerts = grouped
+      .filter((item) => item.alertLevel !== 'ok')
+      .sort((a, b) => {
+        const pa = computeAlertPriority(a.alertLevel);
+        const pb = computeAlertPriority(b.alertLevel);
+        if (pa !== pb) return pa - pb;
+        return a.realMarginPct - b.realMarginPct;
+      });
+
+    const pendingOrders = purchasesData.pendingOrders
+      .map((o) => buildPurchaseDocSummary(o, threshold))
+      .sort((a, b) => b.date.localeCompare(a.date));
+
+    const stats = {
+      criticalCount: alerts.filter((a) => a.alertLevel === 'critical').length,
+      lowMarginCount: alerts.filter((a) => a.alertLevel === 'low_margin').length,
+      costUpCount: alerts.filter((a) => a.alertLevel === 'cost_up').length,
+      costDownCount: alerts.filter((a) => a.alertLevel === 'cost_down').length,
+      pendingOrdersCount: pendingOrders.length,
+    };
+
+    res.json({ alerts, pendingOrders, stats, threshold });
+  });
+
+  app.get('/api/purchases/export', (req, res) => {
+    const startDate = String(req.query.startDate || '').trim();
+    const endDate = String(req.query.endDate || '').trim();
+    const supplier = String(req.query.supplier || 'all').trim();
+    const category = String(req.query.category || 'all').trim();
+    const deposit = String(req.query.deposit || 'all').trim();
+    const condition = String(req.query.condition || 'all').trim();
+    const alert = String(req.query.alert || 'all').trim();
+    const q = String(req.query.q || '').trim();
+    const thresholdRaw = Number(req.query.threshold);
+    const threshold = Number.isFinite(thresholdRaw) && thresholdRaw >= 0 ? thresholdRaw : 10;
+
+    const { rows, docs } = collectPurchaseLineRows({
+      startDate,
+      endDate,
+      supplier,
+      category,
+      deposit,
+      condition,
+      alert,
+      q,
+      threshold,
+    });
+    const products = groupPurchaseRowsByProduct(rows, threshold);
+    const totals = computePurchaseTotals(rows, products);
+    const { bySupplier, byCategory } = buildPurchaseBreakdowns(rows, totals.totalBaseUsd);
+    const docSummaries = docs.map((d) => buildPurchaseDocSummary(d, threshold));
+    const alerts = products
+      .filter((item) => item.alertLevel !== 'ok')
+      .sort((a, b) => {
+        const pa = computeAlertPriority(a.alertLevel);
+        const pb = computeAlertPriority(b.alertLevel);
+        if (pa !== pb) return pa - pb;
+        return a.realMarginPct - b.realMarginPct;
+      });
+
+    res.json({
+      products,
+      lines: rows,
+      docs: docSummaries,
+      bySupplier,
+      byCategory,
+      alerts,
+      totals,
+      threshold,
+    });
+  });
+
+  // ---- Endpoints REST de Maestro de Productos y Ficha 360° ----
+  app.get('/api/products/master', (req, res) => {
+    const startDate = String(req.query.startDate || '').trim();
+    const endDate = String(req.query.endDate || '').trim();
+    const category = String(req.query.category || 'all').trim();
+    const supplier = String(req.query.supplier || 'all').trim();
+    const activity = String(req.query.activity || 'all').trim();
+    const q = String(req.query.q || '').trim();
+    const sortBy = String(req.query.sortBy || 'name').trim();
+    const thresholdRaw = Number(req.query.threshold);
+    const threshold = Number.isFinite(thresholdRaw) && thresholdRaw >= 0 ? thresholdRaw : 10;
+    const rawLimit = Number.parseInt(String(req.query.limit || '50'), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, rawLimit)) : 50;
+    const rawPage = Number.parseInt(String(req.query.page || '1'), 10);
+    const reqPage = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+
+    const result = buildProductMasterList({
+      startDate,
+      endDate,
+      category,
+      supplier,
+      activity,
+      q,
+      threshold,
+      sortBy,
+    });
+
+    const total = result.items.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const page = Math.min(reqPage, totalPages);
+    const start = (page - 1) * limit;
+
+    res.json({
+      items: result.items.slice(start, start + limit),
+      total,
+      page,
+      totalPages,
+      limit,
+      summary: result.summary,
+      categories: result.categories,
+      suppliers: result.suppliers,
+      latestRate: result.latestRate,
+      threshold,
+    });
+  });
+
+  app.get('/api/products/master/export', (req, res) => {
+    const startDate = String(req.query.startDate || '').trim();
+    const endDate = String(req.query.endDate || '').trim();
+    const category = String(req.query.category || 'all').trim();
+    const supplier = String(req.query.supplier || 'all').trim();
+    const activity = String(req.query.activity || 'all').trim();
+    const q = String(req.query.q || '').trim();
+    const sortBy = String(req.query.sortBy || 'name').trim();
+    const thresholdRaw = Number(req.query.threshold);
+    const threshold = Number.isFinite(thresholdRaw) && thresholdRaw >= 0 ? thresholdRaw : 10;
+
+    const result = buildProductMasterList({
+      startDate,
+      endDate,
+      category,
+      supplier,
+      activity,
+      q,
+      threshold,
+      sortBy,
+    });
+
+    res.json({
+      items: result.items,
+      summary: result.summary,
+      latestRate: result.latestRate,
+      threshold,
+    });
+  });
+
+  app.get('/api/products/:code/profile', (req, res) => {
+    const code = String(req.params.code || '').trim();
+    const startDate = String(req.query.startDate || '').trim();
+    const endDate = String(req.query.endDate || '').trim();
+    const thresholdRaw = Number(req.query.threshold);
+    const threshold = Number.isFinite(thresholdRaw) && thresholdRaw >= 0 ? thresholdRaw : 10;
+
+    const catItem = getCatalogInfoForCode(code);
+    if (!catItem) {
+      return res.status(404).json({ error: 'Producto no encontrado.' });
+    }
+
+    const latestRate = getLatestEffectiveRate();
+    const costHistory = Array.isArray(productCostHistory[code]) ? productCostHistory[code] : [];
+    const purchaseHistoryEntries = costHistory.filter((e) => e.source === 'compra');
+
+    // Estadisticas de costo
+    const costValues = costHistory.map((e) => Number(e.costUsd) || 0).filter((v) => v > 0);
+    const minCostUsd = costValues.length > 0 ? round4(Math.min(...costValues)) : 0;
+    const maxCostUsd = costValues.length > 0 ? round4(Math.max(...costValues)) : 0;
+    const avgCostUsd =
+      costValues.length > 0
+        ? round4(costValues.reduce((acc, v) => acc + v, 0) / costValues.length)
+        : 0;
+    const latestCostUsd = round4(
+      (purchaseHistoryEntries[0] && purchaseHistoryEntries[0].costUsd) ||
+        (costHistory[0] && costHistory[0].costUsd) ||
+        catItem.cost ||
+        0
+    );
+    const prevCostUsd = round4(
+      (purchaseHistoryEntries[0] && purchaseHistoryEntries[0].prevCostUsd > 0
+        ? purchaseHistoryEntries[0].prevCostUsd
+        : costHistory[1] && costHistory[1].costUsd) || 0
+    );
+    const changePct =
+      prevCostUsd > 0 && latestCostUsd > 0
+        ? round2(((latestCostUsd - prevCostUsd) / prevCostUsd) * 100)
+        : 0;
+
+    // Comparativa por proveedor (clave: ver quien vendio mas barato/caro)
+    const supCompMap = new Map();
+    for (let i = 0; i < purchaseHistoryEntries.length; i += 1) {
+      const e = purchaseHistoryEntries[i];
+      const sk = e.supplierCode || e.supplierName || 'SIN_PROV';
+      let sc = supCompMap.get(sk);
+      if (!sc) {
+        sc = {
+          supplierCode: e.supplierCode || '',
+          supplierName: e.supplierName || 'SIN PROVEEDOR',
+          supplierRif: e.supplierRif || '',
+          purchasesCount: 0,
+          totalQty: 0,
+          lastDate: e.date,
+          lastCostUsd: e.costUsd,
+          minCostUsd: e.costUsd,
+          maxCostUsd: e.costUsd,
+          costSum: 0,
+        };
+        supCompMap.set(sk, sc);
+      }
+      sc.purchasesCount += 1;
+      sc.totalQty += Number(e.qty) || 0;
+      sc.costSum += Number(e.costUsd) || 0;
+      if (e.costUsd < sc.minCostUsd) sc.minCostUsd = e.costUsd;
+      if (e.costUsd > sc.maxCostUsd) sc.maxCostUsd = e.costUsd;
+      if (e.date >= sc.lastDate) {
+        sc.lastDate = e.date;
+        sc.lastCostUsd = e.costUsd;
+      }
+    }
+
+    const supplierComparisonRaw = Array.from(supCompMap.values()).map((sc) => ({
+      supplierCode: sc.supplierCode,
+      supplierName: sc.supplierName,
+      supplierRif: sc.supplierRif,
+      purchasesCount: sc.purchasesCount,
+      totalQty: round3(sc.totalQty),
+      lastDate: sc.lastDate,
+      lastCostUsd: round4(sc.lastCostUsd),
+      minCostUsd: round4(sc.minCostUsd),
+      maxCostUsd: round4(sc.maxCostUsd),
+      avgCostUsd: sc.purchasesCount > 0 ? round4(sc.costSum / sc.purchasesCount) : 0,
+      isCheapest: false,
+    }));
+    supplierComparisonRaw.sort((a, b) => a.lastCostUsd - b.lastCostUsd);
+    if (supplierComparisonRaw.length > 0) {
+      supplierComparisonRaw[0].isCheapest = true;
+    }
+
+    // Compras detalladas de este producto (facturas reales)
+    const purchases = [];
+    const invKeys = Object.keys(purchasesData.invoices);
+    for (let i = 0; i < invKeys.length; i += 1) {
+      const doc = purchasesData.invoices[invKeys[i]];
+      if (!doc) continue;
+      if (startDate && doc.date < startDate) continue;
+      if (endDate && doc.date > endDate) continue;
+      const lines = Array.isArray(doc.lines) ? doc.lines : [];
+      for (let j = 0; j < lines.length; j += 1) {
+        const l = lines[j];
+        if (!l || l.code !== code) continue;
+        const rate = resolveRateForDate(doc.date, doc.exchangeRate);
+        purchases.push({
+          rowId: `${doc.key}:${l.code}:${j}`,
+          docKey: doc.key,
+          docNumber: doc.docNumber,
+          controlNumber: doc.controlNumber || '',
+          date: doc.date,
+          supplierCode: doc.supplierCode || '',
+          supplierName: doc.supplierName || 'SIN PROVEEDOR',
+          supplierRif: doc.supplierRif || '',
+          condition: doc.condition || '',
+          qty: round3(l.qty),
+          prevCostUsd: round4(l.prevCostUsd),
+          unitCostUsd: round4(l.unitCostUsd),
+          ivaPct: round2(l.ivaPct),
+          unitIvaUsd: round4(l.unitIvaUsd),
+          lineBaseUsd: round2(l.lineBaseUsd),
+          lineIvaUsd: round2(l.lineIvaUsd),
+          lineTotalUsd: round2(l.lineTotalUsd),
+          exchangeRate: rate,
+          unitCostBs: rate > 1 ? round2(l.unitCostUsd * rate) : 0,
+        });
+      }
+    }
+    purchases.sort((a, b) => b.date.localeCompare(a.date));
+
+    // Ventas de este producto
+    let totalCajaQty = 0;
+    let totalNotaQty = 0;
+    let totalCajaUsd = 0;
+    let totalCajaBs = 0;
+    let totalNotaUsd = 0;
+    let totalNotaBs = 0;
+    let lastSaleDate = '';
+    const salesByDay = [];
+
+    const dayKeys = Object.keys(salesData.byDay || {}).sort().reverse();
+    for (let i = 0; i < dayKeys.length; i += 1) {
+      const d = dayKeys[i];
+      if (startDate && d < startDate) continue;
+      if (endDate && d > endDate) continue;
+      const bucket = salesData.byDay[d];
+      if (!bucket || !Array.isArray(bucket[code])) continue;
+      const r = bucket[code];
+      const cQty = round3(Number(r[0]) || 0);
+      const nQty = round3(Number(r[1]) || 0);
+      const cUsd = round2(Number(r[2]) || 0);
+      const nUsd = round2(Number(r[3]) || 0);
+      const cBs = round2(Number(r[4]) || 0);
+      const nBs = round2(Number(r[7]) || 0);
+      if (cQty === 0 && nQty === 0 && cUsd === 0 && nUsd === 0) continue;
+
+      totalCajaQty += cQty;
+      totalNotaQty += nQty;
+      totalCajaUsd += cUsd;
+      totalCajaBs += cBs;
+      totalNotaUsd += nUsd;
+      totalNotaBs += nBs;
+      if (!lastSaleDate || d > lastSaleDate) lastSaleDate = d;
+      salesByDay.push({
+        date: d,
+        cajaQty: cQty,
+        notaQty: nQty,
+        totalQty: round3(cQty + nQty),
+        cajaUsd: cUsd,
+        cajaBs: cBs,
+        notaUsd: nUsd,
+        notaBs: nBs,
+        totalUsd: round2(cUsd + nUsd),
+        totalBs: round2(cBs + nBs),
+      });
+    }
+
+    const totalQty = round3(totalCajaQty + totalNotaQty);
+    const activeDays = salesByDay.length;
+    const avgDailyQty = activeDays > 0 ? round3(totalQty / activeDays) : 0;
+
+    // Otros modulos: Verduras + Comparaciones de Precios
+    const normName = normalizeText(catItem.name || '');
+    const verduraProduct =
+      state.products.find((p) => p.a2Code && p.a2Code === code) ||
+      state.products.find((p) => normalizeText(p.name) === normName) ||
+      null;
+    const verduraMovements = verduraProduct
+      ? state.movements
+          .filter((mv) => mv.productId === verduraProduct.id)
+          .slice()
+          .sort((a, b) => b.date.localeCompare(a.date))
+          .slice(0, 50)
+      : [];
+    const verduraManualCosts = verduraProduct
+      ? state.costHistory
+          .filter((c) => c.productId === verduraProduct.id)
+          .slice()
+          .sort((a, b) => b.date.localeCompare(a.date))
+          .slice(0, 30)
+      : [];
+
+    const priceComparisons = [];
+    for (let i = 0; i < (state.priceComparisons || []).length; i += 1) {
+      const list = state.priceComparisons[i];
+      if (!list || !Array.isArray(list.items)) continue;
+      for (let j = 0; j < list.items.length; j += 1) {
+        const it = list.items[j];
+        if (it.a2Code === code || (normName && normalizeText(it.name) === normName)) {
+          priceComparisons.push({
+            listId: list.id,
+            listTitle: list.title,
+            competitorName: list.competitorName,
+            ourPrice: it.ourPrice,
+            competitorPrice: it.competitorPrice,
+            diff: round2(it.ourPrice - it.competitorPrice),
+            updatedAt: it.updatedAt || list.updatedAt,
+          });
+        }
+      }
+    }
+
+    const mult = catItem.isExempt ? 1 : 1 + (catItem.taxRate || 0) / 100;
+    const salePriceBase = round2(
+      catItem.salePriceBase > 0
+        ? catItem.salePriceBase
+        : catItem.salePrice > 0
+          ? catItem.salePrice / mult
+          : 0
+    );
+    const salePrice = round2(catItem.salePrice > 0 ? catItem.salePrice : salePriceBase * mult);
+    const catalogUtilityPct = round2(Number(catItem.utilityPercent) || 0);
+    const realMarginPct =
+      latestCostUsd > 0 && salePriceBase > 0
+        ? round2(((salePriceBase - latestCostUsd) / latestCostUsd) * 100)
+        : latestCostUsd > 0 && salePriceBase <= 0
+          ? -100
+          : 0;
+    let alertLevel = 'ok';
+    if (latestCostUsd > 0) {
+      if (salePriceBase <= 0 || realMarginPct <= 0) alertLevel = 'critical';
+      else if (realMarginPct < threshold) alertLevel = 'low_margin';
+      else if (changePct > 0.5) alertLevel = 'cost_up';
+      else if (changePct < -0.5) alertLevel = 'cost_down';
+    }
+
+    return res.json({
+      product: {
+        code,
+        reference: catItem.reference || '',
+        name: catItem.name || code,
+        brand: catItem.brand || '',
+        categoryCode: catItem.categoryCode || 'SIN_CAT',
+        categoryName: catItem.categoryName || 'SIN CATEGORIA',
+        isVerdura: Boolean(catItem.isVerdura),
+        isExempt: catItem.isExempt !== false,
+        taxRate: round2(Number(catItem.taxRate) || 0),
+        costUsd: latestCostUsd,
+        costBs: latestRate > 1 ? round2(latestCostUsd * latestRate) : 0,
+        salePriceBase,
+        salePrice,
+        salePriceBs: latestRate > 1 ? round2(salePrice * latestRate) : 0,
+        catalogUtilityPct,
+        realMarginPct,
+        alertLevel,
+        latestRate,
+      },
+      costStats: {
+        minCostUsd,
+        maxCostUsd,
+        avgCostUsd,
+        latestCostUsd,
+        prevCostUsd,
+        changePct,
+        entriesCount: costHistory.length,
+        suppliersCount: supplierComparisonRaw.length,
+      },
+      costHistory,
+      supplierComparison: supplierComparisonRaw,
+      purchases,
+      sales: {
+        totalCajaQty: round3(totalCajaQty),
+        totalNotaQty: round3(totalNotaQty),
+        totalQty,
+        totalCajaUsd: round2(totalCajaUsd),
+        totalCajaBs: round2(totalCajaBs),
+        totalNotaUsd: round2(totalNotaUsd),
+        totalNotaBs: round2(totalNotaBs),
+        totalUsd: round2(totalCajaUsd + totalNotaUsd),
+        totalBs: round2(totalCajaBs + totalNotaBs),
+        activeDays,
+        avgDailyQty,
+        lastSaleDate,
+        byDay: salesByDay.slice(0, 60),
+      },
+      otherModules: {
+        verduraProduct,
+        verduraMovements,
+        verduraManualCosts,
+        priceComparisons,
+      },
+    });
   });
 
   // Endpoints de catalogo a2 (paginado estricto max 50 por pagina)
@@ -3906,6 +5860,7 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         importA2Catalog: applyA2CatalogData,
         getA2Meta: () => a2Meta,
         getSalesMeta: () => salesData.meta,
+        getPurchasesMeta: () => purchasesData.meta,
         close: () =>
           new Promise((resClose) => {
             let resolved = false;

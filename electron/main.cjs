@@ -412,16 +412,18 @@ app.whenReady().then(async () => {
     };
     saveConfigToDisk(mergedCfg);
 
-    // En PC Principal (Servidor): importar catalogo + ventas directo en memoria
+    // En PC Principal (Servidor): importar catalogo + ventas + compras directo en memoria
     const imported = lanServerHandle.importA2Catalog({
       items: parsed.items,
       meta: parsed.meta,
       sales: parsed.sales,
+      purchases: parsed.purchases,
     });
     return {
       ok: true,
       meta: imported.meta,
       salesMeta: imported.salesMeta || null,
+      purchasesMeta: imported.purchasesMeta || null,
       verdurasItems: imported.verdurasItems,
       comparisonsUpdated: Boolean(imported.comparisonsUpdated),
       lastA2Folder: folderPath,

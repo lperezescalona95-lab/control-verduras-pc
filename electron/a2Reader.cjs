@@ -1369,12 +1369,330 @@ function readA2Folder(selectedFolder) {
     verdurasItems,
     meta,
     sales,
+    purchases: readPurchasesFromFolder(resolvedDir),
+  };
+}
+
+function readSuppliersMap(resolvedDir) {
+  const provPath = findTableFile(resolvedDir, 'Sproveedor');
+  const map = new Map();
+  if (!provPath) return map;
+  try {
+    const tProv = parseDbisamTable(provPath);
+    for (let r = 0; r < tProv.recordSlots; r += 1) {
+      if (tProv.isDeleted(r)) continue;
+      const code = tProv.readString(r, 'FP_CODIGO');
+      const name = tProv.readString(r, 'FP_DESCRIPCION');
+      const rif = tProv.readString(r, 'FP_RIF');
+      const phone = tProv.readString(r, 'FP_TELEFONO');
+      const contact = tProv.readString(r, 'FP_CONTACTO');
+      if (!code) continue;
+      map.set(code, {
+        code,
+        name: name || code,
+        rif: rif || '',
+        phone: phone || '',
+        contact: contact || '',
+      });
+    }
+  } catch {
+    // opcional
+  }
+  return map;
+}
+
+function readDepositsMap(resolvedDir) {
+  const depPath = findTableFile(resolvedDir, 'Sdepositos');
+  const map = new Map();
+  if (!depPath) return map;
+  try {
+    const tDep = parseDbisamTable(depPath);
+    for (let r = 0; r < tDep.recordSlots; r += 1) {
+      if (tDep.isDeleted(r)) continue;
+      const code = tDep.readInt32(r, 'FDP_CODIGO');
+      const desc = tDep.readString(r, 'FDP_DESCRIPCION');
+      if (
+        code !== null &&
+        code > 0 &&
+        code < 10000 &&
+        desc &&
+        /^[\x20-\x7eÁÉÍÓÚÑáéíóúñ\-.,()/\s]+$/.test(desc)
+      ) {
+        map.set(code, desc);
+      }
+    }
+  } catch {
+    // opcional
+  }
+  return map;
+}
+
+function readDbisamDateIso(table, row, fieldName) {
+  const f = table.fields[fieldName];
+  if (!f) return '';
+  if (f.size === 4 || f.bufSize === 5) {
+    const dtVal = table.readInt32(row, fieldName);
+    if (dtVal !== null && dtVal >= 700000 && dtVal <= 800000) {
+      try {
+        return new Date((dtVal - DELPHI_UNIX_EPOCH_DAYS) * MS_PER_DAY).toISOString().slice(0, 10);
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  }
+  const rawMs = table.readDouble(row, fieldName);
+  if (rawMs !== null && Number.isFinite(rawMs) && rawMs >= 60_000_000_000_000 && rawMs <= 70_000_000_000_000) {
+    try {
+      return new Date(rawMs - DELPHI_UNIX_EPOCH_MS).toISOString().slice(0, 10);
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+function readPurchasesFromFolder(resolvedDir) {
+  const detailPath = findTableFile(resolvedDir, 'SDetalleCompra');
+  const opPath = findTableFile(resolvedDir, 'SOperacionInv');
+  if (!detailPath || !opPath) return null;
+
+  const suppliersMap = readSuppliersMap(resolvedDir);
+  const depositsMap = readDepositsMap(resolvedDir);
+  const { rateHint: monedaRateHint, monedaIsUsd } = readSMonedaInfo(resolvedDir);
+  const a2UsersMap = readUsersMap(resolvedDir);
+
+  const docsByAuto = new Map();
+  const seenSuppliers = Object.create(null);
+
+  const tOp = parseDbisamTable(opPath);
+  for (let r = 0; r < tOp.recordSlots; r += 1) {
+    if (tOp.isDeleted(r)) continue;
+    const auto = tOp.readInt32(r, 'FTI_AUTOINCREMENT');
+    const tipo = tOp.readInt32(r, 'FTI_TIPO');
+    const st = tOp.readInt32(r, 'FTI_STATUS');
+    if (auto === null || tipo === null || st === null) continue;
+
+    // Solo Facturas de Compra (tipo=6, st=1) y OC Pendientes (tipo=5, st=4|2).
+    // NO incluir tipo=5, st=1 (son OC ya facturadas en tipo=6).
+    const isFactura = tipo === 6 && st === 1;
+    const isPendingOc = tipo === 5 && (st === 4 || st === 2);
+    if (!isFactura && !isPendingOc) continue;
+
+    const dateIso = readDbisamDateIso(tOp, r, 'FTI_FECHAEMISION');
+    if (!dateIso) continue;
+
+    const horaRaw = tOp.readInt32(r, 'FTI_HORA') || 0;
+    const timeStr = formatHoraMs(horaRaw >= 0 ? horaRaw : 0);
+    const docNumber = tOp.readString(r, 'FTI_DOCUMENTO') || String(auto);
+    const controlNumber = tOp.readString(r, 'FTI_NUMEROCONTROL');
+    const originDoc = tOp.readString(r, 'FTI_DOCUMENTOORIGEN');
+    const supplierCode = tOp.readString(r, 'FTI_RESPONSABLE');
+    const contactName = tOp.readString(r, 'FTI_PERSONACONTACTO');
+    const supRec = supplierCode ? suppliersMap.get(supplierCode) : null;
+    const supplierName = (supRec && supRec.name) || contactName || supplierCode || 'SIN PROVEEDOR';
+    const supplierRif = tOp.readString(r, 'FTI_RIFCLIENTE') || (supRec ? supRec.rif : '') || '';
+    const condition = tOp.readString(r, 'FTI_AUTORIZADOPOR') || '';
+    const userCode = tOp.readInt32(r, 'FTI_USER');
+    const userName = (userCode !== null && a2UsersMap[String(userCode)]) || (userCode ? `Usuario #${userCode}` : '');
+    const machineName = tOp.readString(r, 'FTI_MACHINENAME');
+
+    const monedaCode = tOp.readInt32(r, 'FTI_MONEDA');
+    const factorCambioRaw = tOp.readDouble(r, 'FTI_FACTORCAMBIO');
+    const factorRefRaw = tOp.readDouble(r, 'FTI_FACTORREFERENCIA');
+    const currency = resolveCurrencyFromMoneda(monedaIsUsd, monedaCode, factorCambioRaw);
+    const exchangeRate =
+      validExchangeRate(factorCambioRaw) ||
+      validExchangeRate(factorRefRaw) ||
+      validExchangeRate(monedaRateHint) ||
+      0;
+
+    const safeDbl = (fn) => {
+      const v = tOp.readDouble(r, fn);
+      return v !== null && Number.isFinite(v) && v >= 0 && v < 1e12 ? v : 0;
+    };
+
+    const brutoRaw = safeDbl('FTI_TOTALBRUTO');
+    const baseImpRaw = safeDbl('FTI_BASEIMPONIBLE');
+    const ivaRaw = safeDbl('FTI_IMPUESTO1MONTO');
+    const discountRaw = safeDbl('FTI_DESCUENTO1MONTO');
+    const freightRaw = safeDbl('FTI_FLETEMONEDA');
+    const netoRaw = safeDbl('FTI_TOTALNETO');
+    const expectedItemsRaw = tOp.readInt32(r, 'FTI_TOTALITEMS');
+    const expectedItems = expectedItemsRaw !== null && expectedItemsRaw >= 0 ? expectedItemsRaw : 0;
+
+    const toUsd = (v) => (currency === 'USD' ? round2(v) : exchangeRate > 1 ? round2(v / exchangeRate) : 0);
+    const toBs = (v) => (currency === 'BS' ? round2(v) : exchangeRate > 1 ? round2(v * exchangeRate) : 0);
+
+    const docType = isFactura ? 'factura' : 'orden_pendiente';
+    const key = isFactura ? `compra:${auto}` : `oc:${auto}`;
+
+    if (supplierCode) {
+      seenSuppliers[supplierCode] = {
+        code: supplierCode,
+        name: supplierName,
+        rif: supplierRif,
+      };
+    }
+
+    docsByAuto.set(auto, {
+      key,
+      auto,
+      docType,
+      status: st,
+      docNumber,
+      controlNumber,
+      originDoc,
+      date: dateIso,
+      timeStr,
+      supplierCode,
+      supplierName,
+      supplierRif,
+      condition,
+      userName,
+      machineName,
+      currency,
+      exchangeRate,
+      expectedItems,
+      brutoUsd: toUsd(brutoRaw),
+      brutoBs: toBs(brutoRaw),
+      baseImpUsd: toUsd(baseImpRaw),
+      baseImpBs: toBs(baseImpRaw),
+      ivaUsd: toUsd(ivaRaw),
+      ivaBs: toBs(ivaRaw),
+      discountUsd: toUsd(discountRaw),
+      freightUsd: toUsd(freightRaw),
+      netoUsd: toUsd(netoRaw),
+      netoBs: toBs(netoRaw),
+      lines: [],
+    });
+  }
+
+  let linesCount = 0;
+  const tDc = parseDbisamTable(detailPath);
+  for (let r = 0; r < tDc.recordSlots; r += 1) {
+    if (tDc.isDeleted(r)) continue;
+    const tipoOp = tDc.readInt32(r, 'FDI_TIPOOPERACION');
+    if (tipoOp !== 6 && tipoOp !== 5) continue;
+
+    const opAuto = tDc.readInt32(r, 'FDI_OPERACION_AUTOINCREMENT');
+    if (opAuto === null) continue;
+    const doc = docsByAuto.get(opAuto);
+    if (!doc) continue;
+
+    const code = tDc.readString(r, 'FDI_CODIGO');
+    if (!code) continue;
+
+    const safeNum = (fn) => {
+      const v = tDc.readDouble(r, fn);
+      return v !== null && Number.isFinite(v) && v >= 0 && v < 1e11 ? v : 0;
+    };
+
+    const qty = safeNum('FDI_CANTIDAD');
+    if (qty <= 0) continue;
+
+    const prevCostRaw = safeNum('FDI_COSTO');
+    const costOpRaw = safeNum('FDI_COSTOOPERACION');
+    const pSinDescRaw = safeNum('FDI_PRECIOSINDESCUENTO');
+    const pConDescRaw = safeNum('FDI_PRECIOCONDESCUENTO');
+    const discountPct = round2(safeNum('FDI_PORCENTDESCPARCIAL'));
+    const ivaPctRaw = safeNum('FDI_IMPUESTO1');
+    const unitIvaRaw = safeNum('FDI_MONTOIMPUESTO1');
+    const depCode = tDc.readInt32(r, 'FDI_DEPOSITOSOURCE') || 0;
+    const lineMon = tDc.readInt32(r, 'FDI_MONEDA');
+    const lineFcRaw = tDc.readDouble(r, 'FDI_FACTORCAMBIO');
+    const lineRate = validExchangeRate(lineFcRaw) || doc.exchangeRate;
+    const lineCurrency =
+      lineMon !== null ? resolveCurrencyFromMoneda(monedaIsUsd, lineMon, lineFcRaw) : doc.currency;
+
+    const toLineUsd = (v) =>
+      lineCurrency === 'USD' ? v : lineRate > 1 ? v / lineRate : 0;
+
+    let unitCostRaw = 0;
+    if (pConDescRaw > 0) unitCostRaw = pConDescRaw;
+    else if (costOpRaw > 0) unitCostRaw = costOpRaw;
+    else if (pSinDescRaw > 0) unitCostRaw = pSinDescRaw;
+    else if (prevCostRaw > 0) unitCostRaw = prevCostRaw;
+
+    const unitCostUsd = round4(toLineUsd(unitCostRaw));
+    const prevCostUsd = round4(toLineUsd(prevCostRaw));
+    const unitCostBeforeDiscUsd = round4(toLineUsd(pSinDescRaw > 0 ? pSinDescRaw : unitCostRaw));
+    const ivaPct = ivaPctRaw > 0 && ivaPctRaw < 100 ? round2(ivaPctRaw) : unitIvaRaw > 0 ? 16 : 0;
+    const unitIvaUsdRaw =
+      unitIvaRaw > 0
+        ? toLineUsd(unitIvaRaw)
+        : ivaPct > 0
+          ? unitCostUsd * (ivaPct / 100)
+          : 0;
+    const unitIvaUsd = round4(unitIvaUsdRaw);
+    const lineBaseUsd = round2(qty * unitCostUsd);
+    const lineIvaUsd = round2(qty * unitIvaUsd);
+    const lineTotalUsd = round2(lineBaseUsd + lineIvaUsd);
+    const depositName = depCode > 0 ? depositsMap.get(depCode) || `Depósito #${depCode}` : '';
+
+    doc.lines.push({
+      code,
+      qty: round3(qty),
+      prevCostUsd,
+      unitCostUsd,
+      unitCostBeforeDiscUsd,
+      discountPct,
+      ivaPct,
+      unitIvaUsd,
+      lineBaseUsd,
+      lineIvaUsd,
+      lineTotalUsd,
+      depositCode: depCode,
+      depositName,
+    });
+    linesCount += 1;
+  }
+
+  const invoices = [];
+  const pendingOrders = [];
+  let minDate = '';
+  let maxDate = '';
+
+  for (const doc of docsByAuto.values()) {
+    if (doc.date) {
+      if (!minDate || doc.date < minDate) minDate = doc.date;
+      if (!maxDate || doc.date > maxDate) maxDate = doc.date;
+    }
+    if (doc.docType === 'factura') {
+      invoices.push(doc);
+    } else {
+      pendingOrders.push(doc);
+    }
+  }
+
+  // Exportar todos los proveedores conocidos en Sproveedor para consulta
+  for (const [code, sup] of suppliersMap.entries()) {
+    if (!seenSuppliers[code]) {
+      seenSuppliers[code] = { code, name: sup.name, rif: sup.rif };
+    }
+  }
+
+  return {
+    invoices,
+    pendingOrders,
+    suppliers: seenSuppliers,
+    deposits: Object.fromEntries(depositsMap.entries()),
+    stats: {
+      invoicesCount: invoices.length,
+      pendingOrdersCount: pendingOrders.length,
+      suppliersCount: Object.keys(seenSuppliers).length,
+      linesCount,
+      minDate,
+      maxDate,
+      importedAt: new Date().toISOString(),
+    },
   };
 }
 
 module.exports = {
   readA2Folder,
   readSalesFromFolder,
+  readPurchasesFromFolder,
   resolveA2DataDir,
   normalizeSearchText,
 };

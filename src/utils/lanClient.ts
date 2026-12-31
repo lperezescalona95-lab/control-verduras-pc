@@ -17,6 +17,17 @@ import type {
   PriceComparisonList,
   Product,
   ProductCategory,
+  ProductMasterExportResponse,
+  ProductMasterResponse,
+  ProductProfileResponse,
+  PurchaseAlertsResponse,
+  PurchaseBreakdownResponse,
+  PurchaseDocDetail,
+  PurchaseDocsResponse,
+  PurchaseExportResponse,
+  PurchaseFiltersResponse,
+  PurchasesHistoryMeta,
+  PurchaseSummaryResponse,
   RegisterClosuresResponse,
   RegisterManualTicket,
   RegisterReconciliationRecord,
@@ -760,6 +771,231 @@ export async function apiDeleteUser(baseUrl: string, id: string): Promise<LanApp
   });
 }
 
+// ==================== COMPRAS, MAESTRO DE PRODUCTOS Y FICHA 360° ====================
+export async function apiGetPurchasesMeta(
+  baseUrl: string
+): Promise<PurchasesHistoryMeta | null> {
+  return requestJson<PurchasesHistoryMeta | null>(`${baseUrl}/api/purchases/meta`);
+}
+
+export async function apiGetPurchasesFilters(
+  baseUrl: string
+): Promise<PurchaseFiltersResponse> {
+  return requestJson<PurchaseFiltersResponse>(`${baseUrl}/api/purchases/filters`);
+}
+
+export async function apiGetPurchasesSummary(
+  baseUrl: string,
+  params: {
+    startDate?: string;
+    endDate?: string;
+    supplier?: string;
+    category?: string;
+    deposit?: string;
+    condition?: string;
+    alert?: string;
+    q?: string;
+    groupBy?: 'product' | 'line';
+    threshold?: number;
+    page?: number;
+    limit?: number;
+  }
+): Promise<PurchaseSummaryResponse> {
+  const qs = new URLSearchParams();
+  if (params.startDate) qs.set('startDate', params.startDate);
+  if (params.endDate) qs.set('endDate', params.endDate);
+  if (params.supplier && params.supplier !== 'all') qs.set('supplier', params.supplier);
+  if (params.category && params.category !== 'all') qs.set('category', params.category);
+  if (params.deposit && params.deposit !== 'all') qs.set('deposit', params.deposit);
+  if (params.condition && params.condition !== 'all') qs.set('condition', params.condition);
+  if (params.alert && params.alert !== 'all') qs.set('alert', params.alert);
+  if (params.q) qs.set('q', params.q);
+  if (params.groupBy) qs.set('groupBy', params.groupBy);
+  if (params.threshold !== undefined) qs.set('threshold', String(params.threshold));
+  if (params.page) qs.set('page', String(params.page));
+  if (params.limit) qs.set('limit', String(params.limit));
+  return requestJson<PurchaseSummaryResponse>(`${baseUrl}/api/purchases/summary?${qs.toString()}`);
+}
+
+export async function apiGetPurchasesDocs(
+  baseUrl: string,
+  params: {
+    startDate?: string;
+    endDate?: string;
+    supplier?: string;
+    condition?: string;
+    docType?: 'factura' | 'orden_pendiente';
+    q?: string;
+    threshold?: number;
+    page?: number;
+    limit?: number;
+  }
+): Promise<PurchaseDocsResponse> {
+  const qs = new URLSearchParams();
+  if (params.startDate) qs.set('startDate', params.startDate);
+  if (params.endDate) qs.set('endDate', params.endDate);
+  if (params.supplier && params.supplier !== 'all') qs.set('supplier', params.supplier);
+  if (params.condition && params.condition !== 'all') qs.set('condition', params.condition);
+  if (params.docType) qs.set('docType', params.docType);
+  if (params.q) qs.set('q', params.q);
+  if (params.threshold !== undefined) qs.set('threshold', String(params.threshold));
+  if (params.page) qs.set('page', String(params.page));
+  if (params.limit) qs.set('limit', String(params.limit));
+  return requestJson<PurchaseDocsResponse>(`${baseUrl}/api/purchases/docs?${qs.toString()}`);
+}
+
+export async function apiGetPurchaseDocDetail(
+  baseUrl: string,
+  key: string,
+  threshold = 10
+): Promise<PurchaseDocDetail> {
+  return requestJson<PurchaseDocDetail>(
+    `${baseUrl}/api/purchases/docs/${encodeURIComponent(key)}?threshold=${encodeURIComponent(String(threshold))}`
+  );
+}
+
+export async function apiGetPurchasesBreakdown(
+  baseUrl: string,
+  params: {
+    startDate?: string;
+    endDate?: string;
+    supplier?: string;
+    category?: string;
+    deposit?: string;
+    condition?: string;
+    threshold?: number;
+  }
+): Promise<PurchaseBreakdownResponse> {
+  const qs = new URLSearchParams();
+  if (params.startDate) qs.set('startDate', params.startDate);
+  if (params.endDate) qs.set('endDate', params.endDate);
+  if (params.supplier && params.supplier !== 'all') qs.set('supplier', params.supplier);
+  if (params.category && params.category !== 'all') qs.set('category', params.category);
+  if (params.deposit && params.deposit !== 'all') qs.set('deposit', params.deposit);
+  if (params.condition && params.condition !== 'all') qs.set('condition', params.condition);
+  if (params.threshold !== undefined) qs.set('threshold', String(params.threshold));
+  return requestJson<PurchaseBreakdownResponse>(`${baseUrl}/api/purchases/breakdown?${qs.toString()}`);
+}
+
+export async function apiGetPurchasesAlerts(
+  baseUrl: string,
+  params: {
+    startDate?: string;
+    endDate?: string;
+    supplier?: string;
+    category?: string;
+    q?: string;
+    threshold?: number;
+  }
+): Promise<PurchaseAlertsResponse> {
+  const qs = new URLSearchParams();
+  if (params.startDate) qs.set('startDate', params.startDate);
+  if (params.endDate) qs.set('endDate', params.endDate);
+  if (params.supplier && params.supplier !== 'all') qs.set('supplier', params.supplier);
+  if (params.category && params.category !== 'all') qs.set('category', params.category);
+  if (params.q) qs.set('q', params.q);
+  if (params.threshold !== undefined) qs.set('threshold', String(params.threshold));
+  return requestJson<PurchaseAlertsResponse>(`${baseUrl}/api/purchases/alerts?${qs.toString()}`);
+}
+
+export async function apiGetPurchasesExport(
+  baseUrl: string,
+  params: {
+    startDate?: string;
+    endDate?: string;
+    supplier?: string;
+    category?: string;
+    deposit?: string;
+    condition?: string;
+    alert?: string;
+    q?: string;
+    threshold?: number;
+  }
+): Promise<PurchaseExportResponse> {
+  const qs = new URLSearchParams();
+  if (params.startDate) qs.set('startDate', params.startDate);
+  if (params.endDate) qs.set('endDate', params.endDate);
+  if (params.supplier && params.supplier !== 'all') qs.set('supplier', params.supplier);
+  if (params.category && params.category !== 'all') qs.set('category', params.category);
+  if (params.deposit && params.deposit !== 'all') qs.set('deposit', params.deposit);
+  if (params.condition && params.condition !== 'all') qs.set('condition', params.condition);
+  if (params.alert && params.alert !== 'all') qs.set('alert', params.alert);
+  if (params.q) qs.set('q', params.q);
+  if (params.threshold !== undefined) qs.set('threshold', String(params.threshold));
+  return requestJson<PurchaseExportResponse>(`${baseUrl}/api/purchases/export?${qs.toString()}`);
+}
+
+export async function apiGetProductMaster(
+  baseUrl: string,
+  params: {
+    startDate?: string;
+    endDate?: string;
+    category?: string;
+    supplier?: string;
+    activity?: 'all' | 'purchased' | 'sold' | 'with_history' | 'alerts';
+    q?: string;
+    sortBy?: 'name' | 'cost_desc' | 'margin_asc' | 'purchased_desc' | 'sold_desc' | 'history_desc';
+    threshold?: number;
+    page?: number;
+    limit?: number;
+  }
+): Promise<ProductMasterResponse> {
+  const qs = new URLSearchParams();
+  if (params.startDate) qs.set('startDate', params.startDate);
+  if (params.endDate) qs.set('endDate', params.endDate);
+  if (params.category && params.category !== 'all') qs.set('category', params.category);
+  if (params.supplier && params.supplier !== 'all') qs.set('supplier', params.supplier);
+  if (params.activity && params.activity !== 'all') qs.set('activity', params.activity);
+  if (params.q) qs.set('q', params.q);
+  if (params.sortBy) qs.set('sortBy', params.sortBy);
+  if (params.threshold !== undefined) qs.set('threshold', String(params.threshold));
+  if (params.page) qs.set('page', String(params.page));
+  if (params.limit) qs.set('limit', String(params.limit));
+  return requestJson<ProductMasterResponse>(`${baseUrl}/api/products/master?${qs.toString()}`);
+}
+
+export async function apiGetProductMasterExport(
+  baseUrl: string,
+  params: {
+    startDate?: string;
+    endDate?: string;
+    category?: string;
+    supplier?: string;
+    activity?: 'all' | 'purchased' | 'sold' | 'with_history' | 'alerts';
+    q?: string;
+    sortBy?: 'name' | 'cost_desc' | 'margin_asc' | 'purchased_desc' | 'sold_desc' | 'history_desc';
+    threshold?: number;
+  }
+): Promise<ProductMasterExportResponse> {
+  const qs = new URLSearchParams();
+  if (params.startDate) qs.set('startDate', params.startDate);
+  if (params.endDate) qs.set('endDate', params.endDate);
+  if (params.category && params.category !== 'all') qs.set('category', params.category);
+  if (params.supplier && params.supplier !== 'all') qs.set('supplier', params.supplier);
+  if (params.activity && params.activity !== 'all') qs.set('activity', params.activity);
+  if (params.q) qs.set('q', params.q);
+  if (params.sortBy) qs.set('sortBy', params.sortBy);
+  if (params.threshold !== undefined) qs.set('threshold', String(params.threshold));
+  return requestJson<ProductMasterExportResponse>(
+    `${baseUrl}/api/products/master/export?${qs.toString()}`
+  );
+}
+
+export async function apiGetProductProfile(
+  baseUrl: string,
+  code: string,
+  params: { startDate?: string; endDate?: string; threshold?: number } = {}
+): Promise<ProductProfileResponse> {
+  const qs = new URLSearchParams();
+  if (params.startDate) qs.set('startDate', params.startDate);
+  if (params.endDate) qs.set('endDate', params.endDate);
+  if (params.threshold !== undefined) qs.set('threshold', String(params.threshold));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return requestJson<ProductProfileResponse>(
+    `${baseUrl}/api/products/${encodeURIComponent(code)}/profile${suffix}`
+  );
+}
+
 export interface LanClientIdentity {
   name: string;
   role: 'host' | 'client' | 'web';
@@ -780,6 +1016,7 @@ export function connectLanWebSocket(
     onClientsChange?: (users: ConnectedLanUser[]) => void;
     onA2CatalogUpdated?: (meta: A2CatalogMeta | null) => void;
     onSalesUpdated?: (meta: SalesHistoryMeta | null) => void;
+    onPurchasesUpdated?: (meta: PurchasesHistoryMeta | null) => void;
     identity?: LanClientIdentity;
   }
 ): LanWebSocketHandle {
@@ -838,6 +1075,8 @@ export function connectLanWebSocket(
           callbacks.onA2CatalogUpdated?.(msg.meta || null);
         } else if (msg?.type === 'sales-updated') {
           callbacks.onSalesUpdated?.(msg.meta || null);
+        } else if (msg?.type === 'purchases-updated') {
+          callbacks.onPurchasesUpdated?.(msg.meta || null);
         }
       } catch {
         // ignore malformed message

@@ -16,11 +16,13 @@ import {
   LogOut,
   Moon,
   Network,
+  PackageSearch,
   PanelLeftClose,
   PanelLeftOpen,
   ReceiptText,
   Scale,
   Shield,
+  ShoppingBag,
   Sun,
   User,
 } from 'lucide-react';
@@ -40,6 +42,7 @@ import type {
   NetworkInfo,
   PriceComparisonList,
   Product,
+  PurchasesHistoryMeta,
   SalesHistoryMeta,
   SecuritySettings,
   Supplier,
@@ -90,6 +93,7 @@ import {
   apiDeleteProduct,
   apiDeleteUser,
   apiGetA2Meta,
+  apiGetPurchasesMeta,
   apiGetSalesMeta,
   apiSaveComparison,
   apiSaveMeatCuts,
@@ -127,6 +131,9 @@ import { A2SyncModal } from './components/A2SyncModal';
 import { PriceComparisonView } from './components/PriceComparisonView';
 import { SalesRegistryView } from './components/SalesRegistryView';
 import { RegisterClosureView } from './components/RegisterClosureView';
+import { PurchasesView } from './components/PurchasesView';
+import { ProductMasterView } from './components/ProductMasterView';
+import { ProductProfileModal } from './components/ProductProfileModal';
 import { MeatReconciliationView } from './components/MeatReconciliationView';
 import { UsersPermissionsView } from './components/UsersPermissionsView';
 import { CashControlView } from './components/CashControlView';
@@ -149,6 +156,8 @@ const ALL_PERMS_OPEN: UserPermissions = {
   ventas: true,
   auditoriaVentas: true,
   cuadreCaja: true,
+  compras: true,
+  productos: true,
   efectivo: true,
   usuarios: true,
   red: true,
@@ -167,6 +176,8 @@ const TAB_TO_PERM: Record<TabId, keyof UserPermissions> = {
   carne: 'carne',
   ventas: 'ventas',
   cuadre_caja: 'cuadreCaja',
+  compras: 'compras',
+  productos: 'productos',
   efectivo: 'efectivo',
   usuarios: 'usuarios',
   red: 'red',
@@ -206,8 +217,11 @@ export function App() {
   const [verdurasMenuOpen, setVerdurasMenuOpen] = useState<boolean>(true);
   const [a2Meta, setA2Meta] = useState<A2CatalogMeta | null>(null);
   const [salesMeta, setSalesMeta] = useState<SalesHistoryMeta | null>(null);
+  const [purchasesMeta, setPurchasesMeta] = useState<PurchasesHistoryMeta | null>(null);
   const [a2CatalogVersion, setA2CatalogVersion] = useState(0);
   const [salesVersion, setSalesVersion] = useState(0);
+  const [purchasesVersion, setPurchasesVersion] = useState(0);
+  const [profileProductCode, setProfileProductCode] = useState<string | null>(null);
   const [a2SyncModalOpen, setA2SyncModalOpen] = useState(false);
 
   const [mermaDate, setMermaDate] = useState<string>(() => getTodayISO());
@@ -513,6 +527,14 @@ export function App() {
         // ignore
       });
 
+    apiGetPurchasesMeta(lanBaseUrl)
+      .then((meta) => {
+        if (!cancelled && meta) setPurchasesMeta(meta);
+      })
+      .catch(() => {
+        // ignore
+      });
+
     const wsHandle = connectLanWebSocket(lanBaseUrl, {
       identity: identityRef.current,
       onState: (state) => {
@@ -540,6 +562,12 @@ export function App() {
         if (!cancelled) {
           setSalesMeta(meta);
           setSalesVersion((v) => v + 1);
+        }
+      },
+      onPurchasesUpdated: (meta) => {
+        if (!cancelled) {
+          setPurchasesMeta(meta);
+          setPurchasesVersion((v) => v + 1);
         }
       },
     });
@@ -967,6 +995,7 @@ export function App() {
     (result: {
       meta: A2CatalogMeta;
       salesMeta?: SalesHistoryMeta | null;
+      purchasesMeta?: PurchasesHistoryMeta | null;
       lastA2Folder: string;
       comparisonsUpdated: boolean;
     }) => {
@@ -975,6 +1004,10 @@ export function App() {
       if (result.salesMeta) {
         setSalesMeta(result.salesMeta);
         setSalesVersion((v) => v + 1);
+      }
+      if (result.purchasesMeta) {
+        setPurchasesMeta(result.purchasesMeta);
+        setPurchasesVersion((v) => v + 1);
       }
       setLanConfig((prev) =>
         prev ? { ...prev, lastA2Folder: result.lastA2Folder } : prev
@@ -1294,6 +1327,20 @@ export function App() {
           label: 'Cuadre de Cajas',
           icon: <CreditCard className="h-5 w-5 shrink-0" />,
           activeClass: 'bg-cyan-500/12 text-cyan-700 border-cyan-500/30 dark:text-cyan-300',
+        },
+        {
+          id: 'compras' as TabId,
+          perm: 'compras' as keyof UserPermissions,
+          label: 'Compras',
+          icon: <ShoppingBag className="h-5 w-5 shrink-0" />,
+          activeClass: 'bg-teal-500/12 text-teal-700 border-teal-500/30 dark:text-teal-300',
+        },
+        {
+          id: 'productos' as TabId,
+          perm: 'productos' as keyof UserPermissions,
+          label: 'Productos 360°',
+          icon: <PackageSearch className="h-5 w-5 shrink-0" />,
+          activeClass: 'bg-violet-500/12 text-violet-700 border-violet-500/30 dark:text-violet-300',
         },
         {
           id: 'efectivo' as TabId,
@@ -1744,6 +1791,7 @@ export function App() {
                     connectionLabel={lanBadgeText}
                     a2Meta={a2Meta}
                     salesMeta={salesMeta}
+                    purchasesMeta={purchasesMeta}
                     movements={movements}
                     comparisons={priceComparisons}
                     meatReconciliations={meatReconciliations}
@@ -1845,6 +1893,7 @@ export function App() {
                     salesMeta={salesMeta}
                     salesVersion={salesVersion}
                     onOpenDataSync={() => setA2SyncModalOpen(true)}
+                    onOpenProductProfile={(code) => setProfileProductCode(code)}
                     onNotify={showToast}
                   />
                 )}
@@ -1856,6 +1905,29 @@ export function App() {
                     userName={currentUser?.displayName || userName || 'Usuario'}
                     salesVersion={salesVersion}
                     onOpenDataSync={() => setA2SyncModalOpen(true)}
+                    onNotify={showToast}
+                  />
+                )}
+
+                {activeTab === 'compras' && hasPerm('compras') && (
+                  <PurchasesView
+                    lanBaseUrl={lanBaseUrl}
+                    canUpdateData={canUpdateData}
+                    purchasesMeta={purchasesMeta}
+                    purchasesVersion={purchasesVersion}
+                    onOpenDataSync={() => setA2SyncModalOpen(true)}
+                    onOpenProductProfile={(code) => setProfileProductCode(code)}
+                    onNotify={showToast}
+                  />
+                )}
+
+                {activeTab === 'productos' && hasPerm('productos') && (
+                  <ProductMasterView
+                    lanBaseUrl={lanBaseUrl}
+                    a2CatalogVersion={a2CatalogVersion}
+                    salesVersion={salesVersion}
+                    purchasesVersion={purchasesVersion}
+                    onOpenProductProfile={(code) => setProfileProductCode(code)}
                     onNotify={showToast}
                   />
                 )}
@@ -2008,12 +2080,21 @@ export function App() {
           lastA2Folder={lanConfig?.lastA2Folder}
           a2Meta={a2Meta}
           salesMeta={salesMeta}
+          purchasesMeta={purchasesMeta}
           products={products}
           costHistory={costHistory}
           userName={userName}
           onClose={() => setA2SyncModalOpen(false)}
           onA2Imported={handleA2Imported}
           onApplyVerduras={handleApplyA2Verduras}
+          onNotify={showToast}
+        />
+
+        {/* Ficha 360° de Producto (global, accesible desde Compras, Productos y Ventas) */}
+        <ProductProfileModal
+          lanBaseUrl={lanBaseUrl}
+          productCode={profileProductCode}
+          onClose={() => setProfileProductCode(null)}
           onNotify={showToast}
         />
 

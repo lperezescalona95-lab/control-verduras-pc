@@ -7,9 +7,11 @@ import {
   FolderSync,
   Leaf,
   Network,
+  PackageSearch,
   ReceiptText,
   Scale,
   Shield,
+  ShoppingBag,
 } from 'lucide-react';
 import type {
   A2CatalogMeta,
@@ -18,6 +20,7 @@ import type {
   MeatReconciliation,
   Movement,
   PriceComparisonList,
+  PurchasesHistoryMeta,
   SalesHistoryMeta,
   TabId,
   UserPermissions,
@@ -34,6 +37,7 @@ interface HomeOverviewViewProps {
   connectionLabel: string;
   a2Meta: A2CatalogMeta | null;
   salesMeta: SalesHistoryMeta | null;
+  purchasesMeta?: PurchasesHistoryMeta | null;
   movements: Movement[];
   comparisons: PriceComparisonList[];
   meatReconciliations: MeatReconciliation[];
@@ -52,6 +56,7 @@ export const HomeOverviewView: React.FC<HomeOverviewViewProps> = ({
   connectionLabel,
   a2Meta,
   salesMeta,
+  purchasesMeta,
   movements,
   comparisons,
   meatReconciliations,
@@ -157,6 +162,24 @@ export const HomeOverviewView: React.FC<HomeOverviewViewProps> = ({
       desc: 'Cortes X/Z, puntos y tickets',
       icon: <CreditCard className="h-5 w-5" />,
       accent: 'bg-cyan-500/12 text-cyan-700',
+    },
+    {
+      tab: 'compras',
+      perm: 'compras',
+      title: 'Compras e Ingresos',
+      desc: purchasesMeta
+        ? `${purchasesMeta.totalInvoices} fact. · ${purchasesMeta.activeSuppliersCount} prov.`
+        : 'Facturas, costos y alertas PVP',
+      icon: <ShoppingBag className="h-5 w-5" />,
+      accent: 'bg-teal-500/12 text-teal-700',
+    },
+    {
+      tab: 'productos',
+      perm: 'productos',
+      title: 'Maestro de Productos',
+      desc: 'Historial de costos y ficha 360°',
+      icon: <PackageSearch className="h-5 w-5" />,
+      accent: 'bg-violet-500/12 text-violet-700',
     },
     {
       tab: 'efectivo',
