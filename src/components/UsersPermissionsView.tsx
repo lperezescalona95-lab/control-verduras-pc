@@ -10,17 +10,19 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import type { AppUser, SecuritySettings, UserPermissions } from '../types';
+import type { AppUser, SecuritySettings, StoreInfo, UserPermissions } from '../types';
 
 interface UsersPermissionsViewProps {
   canManageSecurity: boolean;
   security: SecuritySettings;
+  stores?: StoreInfo[];
   onToggleEnabled: (enabled: boolean) => Promise<void>;
   onCreateUser: (payload: {
     username: string;
     displayName: string;
     password: string;
     role: 'admin' | 'operator';
+    allowedStoreIds?: string[];
     permissions: UserPermissions;
   }) => Promise<void>;
   onUpdateUser: (
@@ -30,6 +32,7 @@ interface UsersPermissionsViewProps {
       password?: string;
       role?: 'admin' | 'operator';
       active?: boolean;
+      allowedStoreIds?: string[];
       permissions?: UserPermissions;
     }
   ) => Promise<void>;
@@ -207,6 +210,7 @@ const ONLY_COMPRAS_PERMS: UserPermissions = {
 export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
   canManageSecurity,
   security,
+  stores = [],
   onToggleEnabled,
   onCreateUser,
   onUpdateUser,
@@ -218,12 +222,14 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<'admin' | 'operator'>('operator');
+  const [allowedStores, setAllowedStores] = useState<string[]>([]);
   const [perms, setPerms] = useState<UserPermissions>({ ...DEFAULT_OP_PERMS });
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editPass, setEditPass] = useState('');
   const [editPerms, setEditPerms] = useState<UserPermissions>({ ...DEFAULT_OP_PERMS });
   const [editRole, setEditRole] = useState<'admin' | 'operator'>('operator');
+  const [editAllowedStores, setEditAllowedStores] = useState<string[]>([]);
   const [editDisplayName, setEditDisplayName] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -259,12 +265,14 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
         displayName: displayName.trim() || username.trim(),
         password,
         role,
+        allowedStoreIds: role === 'admin' ? [] : allowedStores,
         permissions: perms,
       });
       setUsername('');
       setDisplayName('');
       setPassword('');
       setRole('operator');
+      setAllowedStores([]);
       setPerms({ ...DEFAULT_OP_PERMS });
       setShowCreate(false);
       onNotify('Usuario creado correctamente.');
@@ -279,6 +287,7 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
     setEditingId(u.id);
     setEditDisplayName(u.displayName);
     setEditRole(u.role);
+    setEditAllowedStores(Array.isArray(u.allowedStoreIds) ? [...u.allowedStoreIds] : []);
     setEditPerms({ ...u.permissions });
     setEditPass('');
   };
@@ -289,6 +298,7 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
       await onUpdateUser(u.id, {
         displayName: editDisplayName.trim() || u.displayName,
         role: editRole,
+        allowedStoreIds: editRole === 'admin' ? [] : editAllowedStores,
         permissions: editPerms,
         ...(editPass.length > 0 ? { password: editPass } : {}),
       });
@@ -514,6 +524,55 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
             ))}
           </div>
 
+          {role === 'operator' && stores.length > 0 && (
+            <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-white/10 dark:bg-slate-800/50">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  Acceso a Tiendas
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setAllowedStores([])}
+                  className={`rounded-lg px-2 py-0.5 text-[10px] font-bold ${
+                    allowedStores.length === 0
+                      ? 'bg-emerald-600 text-white'
+                      : 'border border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  Todas las tiendas
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {stores.map((st) => {
+                  const checked = allowedStores.includes(st.id);
+                  return (
+                    <label
+                      key={st.id}
+                      className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold dark:border-white/10 dark:bg-slate-900"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setAllowedStores((prev) =>
+                            e.target.checked
+                              ? [...prev, st.id]
+                              : prev.filter((x) => x !== st.id)
+                          )
+                        }
+                        className="h-4 w-4 accent-emerald-700"
+                      />
+                      {st.name}
+                    </label>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] text-slate-500">
+                Si no marcas ninguna tienda específica, el usuario podrá ver todas.
+              </p>
+            </div>
+          )}
+
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -571,6 +630,16 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
                     </div>
                     <p className="text-[11px] text-slate-500">
                       {activePermCount} de {PERMISSION_LABELS.length} permisos habilitados
+                      {stores.length > 0 && (
+                        <span className="ml-2 font-semibold text-teal-700 dark:text-teal-300">
+                          · Tiendas:{' '}
+                          {u.role === 'admin' || !u.allowedStoreIds || u.allowedStoreIds.length === 0
+                            ? 'Todas'
+                            : u.allowedStoreIds
+                                .map((sid) => stores.find((st) => st.id === sid)?.shortName || sid)
+                                .join(', ')}
+                        </span>
+                      )}
                     </p>
                   </div>
                 </div>
@@ -722,6 +791,52 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
                       </div>
                     ))}
                   </div>
+
+                  {editRole === 'operator' && stores.length > 0 && (
+                    <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-white/10 dark:bg-slate-800/50">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                          Acceso a Tiendas
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setEditAllowedStores([])}
+                          className={`rounded-lg px-2 py-0.5 text-[10px] font-bold ${
+                            editAllowedStores.length === 0
+                              ? 'bg-emerald-600 text-white'
+                              : 'border border-slate-200 bg-white text-slate-600'
+                          }`}
+                        >
+                          Todas las tiendas
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {stores.map((st) => {
+                          const checked = editAllowedStores.includes(st.id);
+                          return (
+                            <label
+                              key={st.id}
+                              className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold dark:border-white/10 dark:bg-slate-900"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setEditAllowedStores((prev) =>
+                                    e.target.checked
+                                      ? [...prev, st.id]
+                                      : prev.filter((x) => x !== st.id)
+                                  )
+                                }
+                                className="h-4 w-4 accent-emerald-700"
+                              />
+                              {st.name}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="flex justify-end gap-2">
                     <button

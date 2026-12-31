@@ -400,20 +400,28 @@ app.whenReady().then(async () => {
     }
 
     const folderPath = payload && typeof payload.folderPath === 'string' ? payload.folderPath.trim() : '';
+    const storeId =
+      payload && typeof payload.storeId === 'string' && payload.storeId.trim()
+        ? payload.storeId.trim()
+        : 'europa';
     if (!folderPath) {
       throw new Error('No se seleccionó ninguna carpeta.');
     }
 
     const parsed = readA2Folder(folderPath);
-    const mergedCfg = {
-      ...DEFAULT_CONFIG,
-      ...cfg,
-      lastA2Folder: folderPath,
-    };
-    saveConfigToDisk(mergedCfg);
+    if (storeId === 'europa') {
+      const mergedCfg = {
+        ...DEFAULT_CONFIG,
+        ...cfg,
+        lastA2Folder: folderPath,
+      };
+      saveConfigToDisk(mergedCfg);
+    }
 
-    // En PC Principal (Servidor): importar catalogo + ventas + compras directo en memoria
+    // En PC Principal (Servidor): importar catalogo + ventas + compras directo en la tienda elegida
     const imported = lanServerHandle.importA2Catalog({
+      storeId,
+      folderPath,
       items: parsed.items,
       meta: parsed.meta,
       sales: parsed.sales,
@@ -421,6 +429,8 @@ app.whenReady().then(async () => {
     });
     return {
       ok: true,
+      storeId: imported.storeId || storeId,
+      stores: imported.stores || [],
       meta: imported.meta,
       salesMeta: imported.salesMeta || null,
       purchasesMeta: imported.purchasesMeta || null,

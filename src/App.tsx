@@ -45,6 +45,8 @@ import type {
   PurchasesHistoryMeta,
   SalesHistoryMeta,
   SecuritySettings,
+  StoreColor,
+  StoreInfo,
   Supplier,
   TabId,
   UnitType,
@@ -83,6 +85,7 @@ import {
   apiAddMovement,
   apiAddProduct,
   apiApplyA2Verduras,
+  apiCreateStore,
   apiCreateUser,
   apiDeleteCashMarket,
   apiDeleteCashMovement,
@@ -91,10 +94,12 @@ import {
   apiDeleteMeatReconciliation,
   apiDeleteMovement,
   apiDeleteProduct,
+  apiDeleteStore,
   apiDeleteUser,
   apiGetA2Meta,
   apiGetPurchasesMeta,
   apiGetSalesMeta,
+  apiGetStores,
   apiSaveComparison,
   apiSaveMeatCuts,
   apiSaveMeatReconciliation,
@@ -103,12 +108,14 @@ import {
   apiUpdateComparison,
   apiUpdateMovement,
   apiUpdateProduct,
+  apiUpdateStore,
   apiUpdateUser,
   buildLanBaseUrl,
   connectLanWebSocket,
   detectWebLanOrigin,
   fetchLanState,
   LanApiError,
+  setActiveStoreId,
   type LanClientIdentity,
   type LanConnectionStatus,
   type LanWebSocketHandle,
@@ -134,6 +141,7 @@ import { RegisterClosureView } from './components/RegisterClosureView';
 import { PurchasesView } from './components/PurchasesView';
 import { ProductMasterView } from './components/ProductMasterView';
 import { ProductProfileModal } from './components/ProductProfileModal';
+import { StoreSwitcher } from './components/StoreSwitcher';
 import { MeatReconciliationView } from './components/MeatReconciliationView';
 import { UsersPermissionsView } from './components/UsersPermissionsView';
 import { CashControlView } from './components/CashControlView';
@@ -142,6 +150,12 @@ import { HomeOverviewView } from './components/HomeOverviewView';
 
 const LOCAL_USER_KEY = 'control_verduras_user_v1';
 const SESSION_USER_KEY = 'control_verduras_session_v1';
+const ACTIVE_STORE_STORAGE_KEY = 'mini_sistema_active_store_v1';
+
+const FALLBACK_STORES: StoreInfo[] = [
+  { id: 'europa', name: 'AUTOMERCADOS EUROPA C.A', shortName: 'Europa', color: 'emerald', isDefault: true },
+  { id: 'los-llanos', name: 'SUPERMERCADOS LOS LLANOS C.A', shortName: 'Los Llanos', color: 'sky' },
+];
 
 const ALL_PERMS_OPEN: UserPermissions = {
   inicio: true,
@@ -218,6 +232,16 @@ export function App() {
   const [a2Meta, setA2Meta] = useState<A2CatalogMeta | null>(null);
   const [salesMeta, setSalesMeta] = useState<SalesHistoryMeta | null>(null);
   const [purchasesMeta, setPurchasesMeta] = useState<PurchasesHistoryMeta | null>(null);
+  const [stores, setStores] = useState<StoreInfo[]>(FALLBACK_STORES);
+  const [activeStoreId, setActiveStoreIdState] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem(ACTIVE_STORE_STORAGE_KEY) || 'europa';
+      setActiveStoreId(saved);
+      return saved;
+    } catch {
+      return 'europa';
+    }
+  });
   const [a2CatalogVersion, setA2CatalogVersion] = useState(0);
   const [salesVersion, setSalesVersion] = useState(0);
   const [purchasesVersion, setPurchasesVersion] = useState(0);
@@ -361,6 +385,9 @@ export function App() {
   }, [toast]);
 
   const applyLanState = useCallback((state: LanAppState) => {
+    if (Array.isArray(state.stores) && state.stores.length > 0) {
+      setStores(state.stores);
+    }
     if (Array.isArray(state.products)) setProducts(state.products);
     if (Array.isArray(state.movements)) setMovements(state.movements);
     if (Array.isArray(state.costHistory)) setCostHistory(state.costHistory);
@@ -535,6 +562,16 @@ export function App() {
         // ignore
       });
 
+    apiGetStores(lanBaseUrl)
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.stores) && res.stores.length > 0) {
+          setStores(res.stores);
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
+
     const wsHandle = connectLanWebSocket(lanBaseUrl, {
       identity: identityRef.current,
       onState: (state) => {
@@ -568,6 +605,11 @@ export function App() {
         if (!cancelled) {
           setPurchasesMeta(meta);
           setPurchasesVersion((v) => v + 1);
+        }
+      },
+      onStoresUpdated: (nextStores) => {
+        if (!cancelled && Array.isArray(nextStores) && nextStores.length > 0) {
+          setStores(nextStores);
         }
       },
     });
@@ -993,12 +1035,17 @@ export function App() {
 
   const handleA2Imported = useCallback(
     (result: {
+      storeId?: string;
+      stores?: StoreInfo[];
       meta: A2CatalogMeta;
       salesMeta?: SalesHistoryMeta | null;
       purchasesMeta?: PurchasesHistoryMeta | null;
       lastA2Folder: string;
       comparisonsUpdated: boolean;
     }) => {
+      if (Array.isArray(result.stores) && result.stores.length > 0) {
+        setStores(result.stores);
+      }
       setA2Meta(result.meta);
       setA2CatalogVersion((v) => v + 1);
       if (result.salesMeta) {
@@ -1009,9 +1056,11 @@ export function App() {
         setPurchasesMeta(result.purchasesMeta);
         setPurchasesVersion((v) => v + 1);
       }
-      setLanConfig((prev) =>
-        prev ? { ...prev, lastA2Folder: result.lastA2Folder } : prev
-      );
+      if (!result.storeId || result.storeId === 'europa') {
+        setLanConfig((prev) =>
+          prev ? { ...prev, lastA2Folder: result.lastA2Folder } : prev
+        );
+      }
       if (result.comparisonsUpdated && lanBaseUrl) {
         fetchLanState(lanBaseUrl)
           .then((st) => applyLanState(st))
@@ -1149,6 +1198,7 @@ export function App() {
     displayName: string;
     password: string;
     role: 'admin' | 'operator';
+    allowedStoreIds?: string[];
     permissions: UserPermissions;
   }) => {
     if (!lanBaseUrl) throw new Error('Disponible solo en la PC Principal (Servidor).');
@@ -1163,6 +1213,7 @@ export function App() {
       password?: string;
       role?: 'admin' | 'operator';
       active?: boolean;
+      allowedStoreIds?: string[];
       permissions?: UserPermissions;
     }
   ) => {
@@ -1375,6 +1426,104 @@ export function App() {
     else if (verdurasSubItems.length > 0) setActiveTab(verdurasSubItems[0].id);
     else if (mainNavItems.length > 0) setActiveTab(mainNavItems[0].id);
   }, [security.enabled, currentUser, activeTab, hasPerm, verdurasSubItems, mainNavItems]);
+
+  const accessibleStores = useMemo(() => {
+    if (
+      security.enabled &&
+      currentUser &&
+      currentUser.role !== 'admin' &&
+      Array.isArray(currentUser.allowedStoreIds) &&
+      currentUser.allowedStoreIds.length > 0
+    ) {
+      const allowed = new Set(currentUser.allowedStoreIds);
+      const filtered = stores.filter((s) => allowed.has(s.id));
+      if (filtered.length > 0) return filtered;
+    }
+    return stores;
+  }, [stores, security.enabled, currentUser]);
+
+  const activeStore = useMemo(
+    () => accessibleStores.find((s) => s.id === activeStoreId) || accessibleStores[0] || stores[0] || null,
+    [accessibleStores, activeStoreId, stores]
+  );
+
+  const handleSwitchStore = useCallback(
+    async (nextStoreId: string) => {
+      if (!nextStoreId || nextStoreId === activeStoreId) return;
+      setActiveStoreId(nextStoreId);
+      setActiveStoreIdState(nextStoreId);
+      setProfileProductCode(null);
+      setCostModalProduct(null);
+      setA2Meta(null);
+      setSalesMeta(null);
+      setPurchasesMeta(null);
+      try {
+        localStorage.setItem(ACTIVE_STORE_STORAGE_KEY, nextStoreId);
+      } catch {
+        // ignore
+      }
+      lanWsRef.current?.switchStore(nextStoreId);
+
+      const targetStore = stores.find((s) => s.id === nextStoreId);
+      if (lanBaseUrl) {
+        try {
+          const [st, a2m, sm, pm] = await Promise.all([
+            fetchLanState(lanBaseUrl),
+            apiGetA2Meta(lanBaseUrl).catch(() => null),
+            apiGetSalesMeta(lanBaseUrl).catch(() => null),
+            apiGetPurchasesMeta(lanBaseUrl).catch(() => null),
+          ]);
+          applyLanState(st);
+          setA2Meta(a2m);
+          setSalesMeta(sm);
+          setPurchasesMeta(pm);
+          setA2CatalogVersion((v) => v + 1);
+          setSalesVersion((v) => v + 1);
+          setPurchasesVersion((v) => v + 1);
+        } catch {
+          showToast('No se pudo cargar la data de la tienda seleccionada.', 'error');
+        }
+      }
+      showToast(`Tienda activa: ${targetStore?.name || nextStoreId}`);
+    },
+    [activeStoreId, lanBaseUrl, stores, applyLanState, showToast]
+  );
+
+  // Asegurar que la tienda activa sea accesible para el usuario conectado
+  useEffect(() => {
+    if (accessibleStores.length === 0) return;
+    if (!accessibleStores.some((s) => s.id === activeStoreId)) {
+      handleSwitchStore(accessibleStores[0].id);
+    }
+  }, [accessibleStores, activeStoreId, handleSwitchStore]);
+
+  const handleCreateStore = async (payload: {
+    name: string;
+    shortName?: string;
+    color?: StoreColor;
+  }) => {
+    if (!lanBaseUrl) throw new Error('Disponible solo en la PC Principal (Servidor).');
+    const res = await apiCreateStore(lanBaseUrl, payload);
+    if (Array.isArray(res.stores)) setStores(res.stores);
+  };
+
+  const handleUpdateStore = async (
+    id: string,
+    patch: { name?: string; shortName?: string; color?: StoreColor }
+  ) => {
+    if (!lanBaseUrl) throw new Error('Disponible solo en la PC Principal (Servidor).');
+    const res = await apiUpdateStore(lanBaseUrl, id, patch);
+    if (Array.isArray(res.stores)) setStores(res.stores);
+  };
+
+  const handleDeleteStore = async (id: string) => {
+    if (!lanBaseUrl) throw new Error('Disponible solo en la PC Principal (Servidor).');
+    const res = await apiDeleteStore(lanBaseUrl, id);
+    if (Array.isArray(res.stores)) setStores(res.stores);
+    if (id === activeStoreId && res.stores[0]) {
+      handleSwitchStore(res.stores[0].id);
+    }
+  };
 
   const currentSectionLabel = useMemo(() => {
     if (activeTab === 'inicio') return 'Inicio';
@@ -1668,6 +1817,18 @@ export function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Selector de Tienda (Multi-Tienda) */}
+            <StoreSwitcher
+              stores={accessibleStores}
+              activeStore={activeStore}
+              canManageStores={canManageSecurity}
+              onSelectStore={handleSwitchStore}
+              onCreateStore={handleCreateStore}
+              onUpdateStore={handleUpdateStore}
+              onDeleteStore={handleDeleteStore}
+              onNotify={showToast}
+            />
+
             {/* Pending offline sync pill */}
             {pendingQueueCount > 0 && (
               <button
@@ -1767,7 +1928,7 @@ export function App() {
           <div className="mx-auto max-w-6xl">
             <AnimatePresence mode="wait">
               <motion.div
-                key={activeTab}
+                key={`${activeTab}:${activeTab === 'efectivo' || activeTab === 'usuarios' || activeTab === 'red' ? 'global' : activeStoreId}`}
                 initial={{ opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8 }}
@@ -1792,6 +1953,7 @@ export function App() {
                     a2Meta={a2Meta}
                     salesMeta={salesMeta}
                     purchasesMeta={purchasesMeta}
+                    activeStore={activeStore}
                     movements={movements}
                     comparisons={priceComparisons}
                     meatReconciliations={meatReconciliations}
@@ -1963,6 +2125,7 @@ export function App() {
                   <UsersPermissionsView
                     canManageSecurity={canManageSecurity}
                     security={security}
+                    stores={stores}
                     onToggleEnabled={handleToggleSecurity}
                     onCreateUser={handleCreateUser}
                     onUpdateUser={handleUpdateUser}
@@ -2077,6 +2240,7 @@ export function App() {
           isOpen={a2SyncModalOpen}
           canUpdateData={canUpdateData}
           lanBaseUrl={lanBaseUrl}
+          activeStore={activeStore}
           lastA2Folder={lanConfig?.lastA2Folder}
           a2Meta={a2Meta}
           salesMeta={salesMeta}

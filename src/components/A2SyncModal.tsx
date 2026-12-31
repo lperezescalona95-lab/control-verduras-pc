@@ -17,8 +17,10 @@ import type {
   Product,
   PurchasesHistoryMeta,
   SalesHistoryMeta,
+  StoreInfo,
   VerduraA2SyncUpdate,
 } from '../types';
+import { STORE_COLOR_STYLES } from './StoreSwitcher';
 import { formatCost, formatDateDisplay, getLatestCost, getTodayISO, normalizeText } from '../utils/storage';
 import { apiGetA2Verduras } from '../utils/lanClient';
 import { useScrollLock } from '../utils/useScrollLock';
@@ -27,6 +29,7 @@ interface A2SyncModalProps {
   isOpen: boolean;
   canUpdateData: boolean;
   lanBaseUrl: string | null;
+  activeStore?: StoreInfo | null;
   lastA2Folder?: string;
   a2Meta: A2CatalogMeta | null;
   salesMeta: SalesHistoryMeta | null;
@@ -36,6 +39,8 @@ interface A2SyncModalProps {
   userName: string;
   onClose: () => void;
   onA2Imported: (result: {
+    storeId?: string;
+    stores?: StoreInfo[];
     meta: A2CatalogMeta;
     salesMeta?: SalesHistoryMeta | null;
     purchasesMeta?: PurchasesHistoryMeta | null;
@@ -135,6 +140,7 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
   isOpen,
   canUpdateData,
   lanBaseUrl,
+  activeStore,
   lastA2Folder,
   a2Meta,
   salesMeta,
@@ -201,6 +207,16 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
     setCheckedMap(nextChecked);
   };
 
+  // Limpiar estado local al cambiar de tienda
+  useEffect(() => {
+    setImportedMeta(null);
+    setImportedSalesMeta(null);
+    setImportedPurchasesMeta(null);
+    setA2Verduras([]);
+    setSelectedFolderLabel('');
+    setErrorMsg('');
+  }, [activeStore?.id]);
+
   // Cargar verduras de a2 ya cacheadas en el servidor LAN al abrir el modal
   useEffect(() => {
     if (!isOpen) return;
@@ -217,7 +233,7 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
           // ignore if server unreachable
         });
     }
-  }, [isOpen, lanBaseUrl, a2Meta]);
+  }, [isOpen, lanBaseUrl, a2Meta, activeStore?.id]);
 
   useScrollLock(isOpen);
 
@@ -230,8 +246,9 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
     }
 
     setErrorMsg('');
+    const storeFolder = activeStore?.lastA2Folder || lastA2Folder;
     try {
-      const pick = await window.electronAPI.selectA2Folder(lastA2Folder);
+      const pick = await window.electronAPI.selectA2Folder(storeFolder);
       if (pick.canceled || !pick.folderPath) return;
 
       setLoadingFolder(true);
@@ -239,6 +256,7 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
 
       const res = await window.electronAPI.importA2Folder({
         folderPath: pick.folderPath,
+        storeId: activeStore?.id || 'europa',
         lanBaseUrl,
       });
 
@@ -248,6 +266,8 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
       setA2Verduras(res.verdurasItems || []);
       initMatches(res.verdurasItems || []);
       onA2Imported({
+        storeId: res.storeId,
+        stores: res.stores,
         meta: res.meta,
         salesMeta: res.salesMeta || null,
         purchasesMeta: res.purchasesMeta || null,
@@ -350,6 +370,24 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          {/* Banner de tienda destino */}
+          {activeStore && (
+            <div
+              className={`flex items-center gap-2.5 rounded-2xl border px-4 py-2.5 text-xs font-extrabold ${
+                (STORE_COLOR_STYLES[activeStore.color || 'emerald'] || STORE_COLOR_STYLES.emerald).pill
+              }`}
+            >
+              <span
+                className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                  (STORE_COLOR_STYLES[activeStore.color || 'emerald'] || STORE_COLOR_STYLES.emerald).dot
+                }`}
+              />
+              <span>
+                Actualizando data exclusivamente de: <u>{activeStore.name}</u>
+              </span>
+            </div>
+          )}
+
           {/* Selector de carpeta */}
           <div className="flex flex-col gap-3 rounded-2xl border border-emerald-200/80 bg-emerald-50/70 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-emerald-500/20 dark:bg-emerald-950/30">
             <div className="min-w-0 space-y-1">
@@ -357,8 +395,8 @@ export const A2SyncModal: React.FC<A2SyncModalProps> = ({
                 Elige la carpeta donde copiaste los archivos de datos (.dat o .dbk)
               </p>
               <p className="truncate text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
-                {selectedFolderLabel || lastA2Folder || activeMeta?.sourcePath
-                  ? `Última ruta: ${selectedFolderLabel || activeMeta?.sourcePath || lastA2Folder}`
+                {selectedFolderLabel || activeStore?.lastA2Folder || lastA2Folder || activeMeta?.sourcePath
+                  ? `Última ruta: ${selectedFolderLabel || activeStore?.lastA2Folder || activeMeta?.sourcePath || lastA2Folder}`
                   : 'Incluye Sinventario, a2InvCostosPrecios, Scategoria, SDetalleVenta, SOperacionInv (y opcionales SDetalleCompra, Sproveedor, Sdepositos para Compras; SOperacionInv.blb, SCierresCaja, SFormasPago, SInstitucion, Susuarios para Cuadre de Cajas).'}
               </p>
               {activeMeta?.importedAt && (

@@ -13,6 +13,7 @@ export interface ElectronAPI {
   selectA2Folder: (defaultPath?: string) => Promise<{ canceled: boolean; folderPath: string }>;
   importA2Folder: (payload: {
     folderPath: string;
+    storeId?: string;
     lanBaseUrl?: string | null;
   }) => Promise<A2ImportResult>;
   checkForUpdates: () => Promise<void>;

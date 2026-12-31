@@ -113,7 +113,51 @@ function createDefaultAdminUser() {
 function sanitizeUser(u) {
   if (!u) return null;
   const { passwordHash: _h, passwordSalt: _s, ...safe } = u;
-  return safe;
+  return {
+    ...safe,
+    allowedStoreIds: Array.isArray(safe.allowedStoreIds)
+      ? safe.allowedStoreIds.filter((x) => typeof x === 'string' && x.trim())
+      : [],
+  };
+}
+
+const DEFAULT_STORES = [
+  {
+    id: 'europa',
+    name: 'AUTOMERCADOS EUROPA C.A',
+    shortName: 'Europa',
+    color: 'emerald',
+    isDefault: true,
+    lastA2Folder: '',
+  },
+  {
+    id: 'los-llanos',
+    name: 'SUPERMERCADOS LOS LLANOS C.A',
+    shortName: 'Los Llanos',
+    color: 'sky',
+    isDefault: false,
+    lastA2Folder: '',
+  },
+];
+
+const VALID_STORE_COLORS = ['emerald', 'sky', 'indigo', 'amber', 'rose', 'violet'];
+
+function slugifyStoreId(name) {
+  const base = normalizeText(name)
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+  return base || `tienda-${Date.now()}`;
+}
+
+function readJsonMetaSafe(filePath, picker) {
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return picker(parsed);
+  } catch {
+    return null;
+  }
 }
 
 function sanitizeSecurity(sec) {
@@ -184,24 +228,33 @@ function round4(n) {
   return Math.round((n + Number.EPSILON) * 10000) / 10000;
 }
 
-function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' }) {
-  fs.mkdirSync(dataDir, { recursive: true });
-  const dataFile = path.join(dataDir, 'mercado-data.json');
-  const tempFile = path.join(dataDir, 'mercado-data.tmp.json');
-  const a2File = path.join(dataDir, 'a2-catalog.json');
-  const a2TempFile = path.join(dataDir, 'a2-catalog.tmp.json');
-  const salesFile = path.join(dataDir, 'sales-history.json');
-  const salesTempFile = path.join(dataDir, 'sales-history.tmp.json');
-  const salesDocsFile = path.join(dataDir, 'sales-docs.json');
-  const salesDocsTempFile = path.join(dataDir, 'sales-docs.tmp.json');
-  const productHistFile = path.join(dataDir, 'product-history.json');
-  const productHistTempFile = path.join(dataDir, 'product-history.tmp.json');
-  const registerClosuresFile = path.join(dataDir, 'register-closures.json');
-  const registerClosuresTempFile = path.join(dataDir, 'register-closures.tmp.json');
-  const purchasesDocsFile = path.join(dataDir, 'purchases-docs.json');
-  const purchasesDocsTempFile = path.join(dataDir, 'purchases-docs.tmp.json');
-  const productCostHistFile = path.join(dataDir, 'product-cost-history.json');
-  const productCostHistTempFile = path.join(dataDir, 'product-cost-history.tmp.json');
+function createStoreRuntime({
+  storeId,
+  storeDir,
+  getGlobalState,
+  saveGlobalState,
+  getEnrichedStores,
+  broadcastToStore,
+  broadcastAllStores,
+  broadcastStoresUpdated,
+}) {
+  fs.mkdirSync(storeDir, { recursive: true });
+  const dataFile = path.join(storeDir, 'mercado-data.json');
+  const tempFile = path.join(storeDir, 'mercado-data.tmp.json');
+  const a2File = path.join(storeDir, 'a2-catalog.json');
+  const a2TempFile = path.join(storeDir, 'a2-catalog.tmp.json');
+  const salesFile = path.join(storeDir, 'sales-history.json');
+  const salesTempFile = path.join(storeDir, 'sales-history.tmp.json');
+  const salesDocsFile = path.join(storeDir, 'sales-docs.json');
+  const salesDocsTempFile = path.join(storeDir, 'sales-docs.tmp.json');
+  const productHistFile = path.join(storeDir, 'product-history.json');
+  const productHistTempFile = path.join(storeDir, 'product-history.tmp.json');
+  const registerClosuresFile = path.join(storeDir, 'register-closures.json');
+  const registerClosuresTempFile = path.join(storeDir, 'register-closures.tmp.json');
+  const purchasesDocsFile = path.join(storeDir, 'purchases-docs.json');
+  const purchasesDocsTempFile = path.join(storeDir, 'purchases-docs.tmp.json');
+  const productCostHistFile = path.join(storeDir, 'product-cost-history.json');
+  const productCostHistTempFile = path.join(storeDir, 'product-cost-history.tmp.json');
 
   let state = {
     products: [],
@@ -210,18 +263,10 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     priceComparisons: [],
     meatReconciliations: [],
     meatCutsCatalog: [],
-    cashMarkets: [],
-    cashMovements: [],
     exchangeRates: {},
     excludedSalesDocs: {},
     registerReconciliations: {},
     paymentMethodLabels: {},
-    security: {
-      enabled: true,
-      masterMigratedV109: true,
-      users: [createDefaultAdminUser()],
-      updatedAt: new Date().toISOString(),
-    },
     updatedAt: new Date().toISOString(),
   };
 
@@ -229,39 +274,6 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
   if (fs.existsSync(dataFile)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
-      const rawSec = parsed.security;
-      const hasUsers = rawSec && Array.isArray(rawSec.users) && rawSec.users.length > 0;
-      const users = (hasUsers ? rawSec.users : [createDefaultAdminUser()]).map((u) => ({
-        ...u,
-        permissions: normalizePermissions(
-          u.permissions,
-          u.role === 'admin' ? DEFAULT_ADMIN_PERMISSIONS : DEFAULT_OPERATOR_PERMISSIONS
-        ),
-      }));
-
-      let migratedFlag = Boolean(rawSec && rawSec.masterMigratedV109);
-      let enabledFlag = rawSec && rawSec.enabled !== undefined ? Boolean(rawSec.enabled) : true;
-
-      if (!migratedFlag) {
-        const adminIdx = users.findIndex((u) => String(u.username || '').toLowerCase() === 'admin');
-        const { salt, hash } = hashPassword('27425168');
-        if (adminIdx >= 0) {
-          users[adminIdx] = {
-            ...users[adminIdx],
-            role: 'admin',
-            active: true,
-            permissions: { ...DEFAULT_ADMIN_PERMISSIONS },
-            passwordSalt: salt,
-            passwordHash: hash,
-          };
-        } else {
-          users.unshift(createDefaultAdminUser());
-        }
-        enabledFlag = true;
-        migratedFlag = true;
-        shouldSaveAfterBoot = true;
-      }
-
       state = {
         products: Array.isArray(parsed.products) ? parsed.products : [],
         movements: Array.isArray(parsed.movements) ? parsed.movements : [],
@@ -269,8 +281,6 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         priceComparisons: Array.isArray(parsed.priceComparisons) ? parsed.priceComparisons : [],
         meatReconciliations: Array.isArray(parsed.meatReconciliations) ? parsed.meatReconciliations : [],
         meatCutsCatalog: Array.isArray(parsed.meatCutsCatalog) ? parsed.meatCutsCatalog : [],
-        cashMarkets: Array.isArray(parsed.cashMarkets) ? parsed.cashMarkets : [],
-        cashMovements: Array.isArray(parsed.cashMovements) ? parsed.cashMovements : [],
         exchangeRates:
           parsed.exchangeRates && typeof parsed.exchangeRates === 'object' && !Array.isArray(parsed.exchangeRates)
             ? parsed.exchangeRates
@@ -293,24 +303,31 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
           !Array.isArray(parsed.paymentMethodLabels)
             ? parsed.paymentMethodLabels
             : {},
-        security: {
-          enabled: enabledFlag,
-          masterMigratedV109: migratedFlag,
-          users,
-          updatedAt: rawSec?.updatedAt || new Date().toISOString(),
-        },
         updatedAt: parsed.updatedAt || new Date().toISOString(),
       };
     } catch (err) {
-      console.error('Error reading mercado-data.json, starting fresh:', err);
+      console.error(`Error reading mercado-data.json for store ${storeId}, starting fresh:`, err);
     }
   }
 
   function sanitizeStateForClient() {
+    const g = getGlobalState();
     return {
       ...state,
-      security: sanitizeSecurity(state.security),
+      cashMarkets: g.cashMarkets,
+      cashMovements: g.cashMovements,
+      security: sanitizeSecurity(g.security),
+      stores: getEnrichedStores(),
+      activeStoreId: storeId,
     };
+  }
+
+  function broadcast(messageObj) {
+    broadcastToStore(storeId, { ...messageObj, storeId });
+  }
+
+  function broadcastState() {
+    broadcast({ type: 'state', payload: sanitizeStateForClient() });
   }
 
   // Diccionario historico de nombres de productos (nunca borra codigos viejos)
@@ -1846,7 +1863,7 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     return list;
   }
 
-  function applyA2CatalogData({ items, meta, sales, purchases }) {
+  function applyA2CatalogData({ items, meta, sales, purchases, folderPath }) {
     const safeItems = Array.isArray(items) ? items : [];
     const safeMeta = meta || {
       totalCount: safeItems.length,
@@ -1864,6 +1881,15 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     const purchasesMeta = purchases ? mergePurchasesData(purchases) : purchasesData.meta;
     recordCatalogCostChanges(safeItems);
 
+    if (typeof folderPath === 'string' && folderPath.trim()) {
+      const g = getGlobalState();
+      const sIdx = g.stores.findIndex((s) => s.id === storeId);
+      if (sIdx >= 0) {
+        g.stores[sIdx] = { ...g.stores[sIdx], lastA2Folder: folderPath.trim() };
+        saveGlobalState();
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const compsChanged = refreshComparisonsFromA2(nowIso);
     if (compsChanged) {
@@ -1874,19 +1900,21 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     if (purchases) {
       broadcast({ type: 'purchases-updated', meta: purchasesMeta });
     }
+    broadcastStoresUpdated();
 
     return {
       ok: true,
+      storeId,
       meta: a2Meta,
       salesMeta,
       purchasesMeta,
       verdurasItems: getA2VerdurasItems(),
       comparisonsUpdated: compsChanged,
+      stores: getEnrichedStores(),
     };
   }
 
-  const app = express();
-  app.use(cors());
+  const app = express.Router();
 
   // Ruta de importacion masiva solo permitida desde la PC Principal (Servidor)
   app.post('/api/a2-catalog/import', express.json({ limit: '25mb' }), (req, res) => {
@@ -1895,131 +1923,17 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
         error: 'Solo la PC Principal (Servidor) puede actualizar la data.',
       });
     }
-    const { items, meta, sales, purchases } = req.body || {};
+    const { items, meta, sales, purchases, folderPath } = req.body || {};
     if (!Array.isArray(items)) {
       return res.status(400).json({ error: 'Catálogo inválido' });
     }
     try {
-      const result = applyA2CatalogData({ items, meta, sales, purchases });
+      const result = applyA2CatalogData({ items, meta, sales, purchases, folderPath });
       return res.json(result);
     } catch (err) {
       console.error('Error importing catalog:', err);
       return res.status(500).json({ error: 'No se pudo guardar el catálogo.' });
     }
-  });
-
-  app.use(express.json({ limit: '10mb' }));
-
-  const server = http.createServer(app);
-  const sockets = new Set();
-  server.on('connection', (socket) => {
-    sockets.add(socket);
-    socket.on('close', () => sockets.delete(socket));
-  });
-  const wss = new WebSocketServer({ server, path: '/ws' });
-  const connectedClients = new Map();
-  let clientSeq = 0;
-
-  function normalizeClientIp(rawIp) {
-    if (!rawIp) return '';
-    if (rawIp === '::1') return '127.0.0.1';
-    if (rawIp.startsWith('::ffff:')) return rawIp.slice(7);
-    return rawIp;
-  }
-
-  function getConnectedUsers() {
-    const users = [];
-    for (const [client, info] of connectedClients.entries()) {
-      if (client.readyState === 1) {
-        users.push(info);
-      }
-    }
-    users.sort((a, b) => {
-      if (a.role === 'host' && b.role !== 'host') return -1;
-      if (a.role !== 'host' && b.role === 'host') return 1;
-      return String(a.name || '').localeCompare(String(b.name || ''), 'es');
-    });
-    return users;
-  }
-
-  function getClientsCount() {
-    return getConnectedUsers().length;
-  }
-
-  function broadcast(messageObj) {
-    const raw = JSON.stringify(messageObj);
-    for (const client of wss.clients) {
-      if (client.readyState === 1) {
-        client.send(raw);
-      }
-    }
-  }
-
-  function broadcastState() {
-    broadcast({ type: 'state', payload: sanitizeStateForClient() });
-  }
-
-  function broadcastClientsInfo() {
-    const users = getConnectedUsers();
-    broadcast({ type: 'clients', count: users.length, users });
-  }
-
-  wss.on('connection', (ws, req) => {
-    clientSeq += 1;
-    const clientInfo = {
-      id: `lan-${Date.now()}-${clientSeq}`,
-      name: 'Conectando...',
-      role: 'client',
-      ip: normalizeClientIp(req?.socket?.remoteAddress),
-      connectedAt: new Date().toISOString(),
-    };
-    connectedClients.set(ws, clientInfo);
-
-    ws.send(JSON.stringify({ type: 'state', payload: sanitizeStateForClient() }));
-    broadcastClientsInfo();
-
-    ws.on('message', (data) => {
-      try {
-        const msg = JSON.parse(String(data));
-        if (msg && msg.type === 'hello') {
-          const current = connectedClients.get(ws);
-          if (!current) return;
-          const cleanName = typeof msg.name === 'string' ? msg.name.trim() : '';
-          const validRole = ['host', 'client', 'web'].includes(msg.role) ? msg.role : current.role;
-          const cleanHostName = typeof msg.hostName === 'string' && msg.hostName.trim()
-            ? msg.hostName.trim()
-            : current.hostName;
-          connectedClients.set(ws, {
-            ...current,
-            name: cleanName || 'Sin nombre',
-            role: validRole,
-            hostName: cleanHostName,
-          });
-          broadcastClientsInfo();
-        }
-      } catch {
-        // ignore malformed WS message
-      }
-    });
-
-    ws.on('close', () => {
-      connectedClients.delete(ws);
-      broadcastClientsInfo();
-    });
-  });
-
-  // API endpoints
-  app.get('/api/ping', (_req, res) => {
-    const connectedUsers = getConnectedUsers();
-    res.json({
-      ok: true,
-      app: 'control-verduras',
-      version: appVersion,
-      hostName: os.hostname(),
-      ips: getLocalIPv4Addresses(),
-      clientsCount: connectedUsers.length,
-      connectedUsers,
-    });
   });
 
   app.get('/api/state', (_req, res) => {
@@ -5540,35 +5454,615 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     return res.json(sanitizeStateForClient());
   });
 
-  // Endpoints de Control de Efectivo por Mercado
-  app.post('/api/cash/markets', (req, res) => {
+  app.post('/api/backup/restore', (req, res) => {
+    const {
+      products,
+      movements,
+      costHistory,
+      priceComparisons,
+      meatReconciliations,
+      meatCutsCatalog,
+      cashMarkets,
+      cashMovements,
+      excludedSalesDocs,
+      registerReconciliations,
+      paymentMethodLabels,
+    } = req.body || {};
+    if (!Array.isArray(products) || !Array.isArray(movements)) {
+      return res.status(400).json({ error: 'Respaldo inválido' });
+    }
+    state.products = products;
+    state.movements = movements;
+    state.costHistory = Array.isArray(costHistory) ? costHistory : [];
+    if (Array.isArray(priceComparisons)) {
+      state.priceComparisons = priceComparisons;
+    }
+    if (Array.isArray(meatReconciliations)) {
+      state.meatReconciliations = meatReconciliations;
+    }
+    if (Array.isArray(meatCutsCatalog)) {
+      state.meatCutsCatalog = meatCutsCatalog;
+    }
+    if (excludedSalesDocs && typeof excludedSalesDocs === 'object' && !Array.isArray(excludedSalesDocs)) {
+      state.excludedSalesDocs = excludedSalesDocs;
+    }
+    if (registerReconciliations && typeof registerReconciliations === 'object' && !Array.isArray(registerReconciliations)) {
+      state.registerReconciliations = registerReconciliations;
+    }
+    if (paymentMethodLabels && typeof paymentMethodLabels === 'object' && !Array.isArray(paymentMethodLabels)) {
+      state.paymentMethodLabels = paymentMethodLabels;
+    }
+
+    let globalChanged = false;
+    const g = getGlobalState();
+    if (Array.isArray(cashMarkets)) {
+      g.cashMarkets = cashMarkets;
+      globalChanged = true;
+    }
+    if (Array.isArray(cashMovements)) {
+      g.cashMovements = cashMovements;
+      globalChanged = true;
+    }
+    if (globalChanged) {
+      saveGlobalState();
+    }
+
+    saveState();
+    if (globalChanged) {
+      broadcastAllStores();
+    } else {
+      broadcastState();
+    }
+    return res.json(sanitizeStateForClient());
+  });
+
+  return {
+    storeId,
+    storeDir,
+    router: app,
+    importA2Catalog: applyA2CatalogData,
+    getA2Meta: () => a2Meta,
+    getSalesMeta: () => salesData.meta,
+    getPurchasesMeta: () => purchasesData.meta,
+    sanitizeStateForClient,
+  };
+}
+
+function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' }) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const globalFile = path.join(dataDir, 'global-data.json');
+  const globalTempFile = path.join(dataDir, 'global-data.tmp.json');
+  const legacyDataFile = path.join(dataDir, 'mercado-data.json');
+  const legacyCfgFile = path.join(dataDir, 'lan-config.json');
+
+  let globalState = {
+    stores: DEFAULT_STORES.map((s) => ({ ...s, createdAt: new Date().toISOString() })),
+    cashMarkets: [],
+    cashMovements: [],
+    security: {
+      enabled: true,
+      masterMigratedV109: true,
+      users: [createDefaultAdminUser()],
+      updatedAt: new Date().toISOString(),
+    },
+    updatedAt: new Date().toISOString(),
+  };
+
+  function saveGlobalState() {
+    globalState.updatedAt = new Date().toISOString();
+    fs.writeFileSync(globalTempFile, JSON.stringify(globalState, null, 2), 'utf8');
+    fs.renameSync(globalTempFile, globalFile);
+  }
+
+  let needSaveGlobal = false;
+  if (fs.existsSync(globalFile)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(globalFile, 'utf8'));
+      const rawSec = parsed.security;
+      const hasUsers = rawSec && Array.isArray(rawSec.users) && rawSec.users.length > 0;
+      const users = (hasUsers ? rawSec.users : [createDefaultAdminUser()]).map((u) => ({
+        ...u,
+        allowedStoreIds: Array.isArray(u.allowedStoreIds)
+          ? u.allowedStoreIds.filter((x) => typeof x === 'string' && x.trim())
+          : [],
+        permissions: normalizePermissions(
+          u.permissions,
+          u.role === 'admin' ? DEFAULT_ADMIN_PERMISSIONS : DEFAULT_OPERATOR_PERMISSIONS
+        ),
+      }));
+      const stores = Array.isArray(parsed.stores) && parsed.stores.length > 0
+        ? parsed.stores
+        : DEFAULT_STORES.map((s) => ({ ...s, createdAt: new Date().toISOString() }));
+      globalState = {
+        stores,
+        cashMarkets: Array.isArray(parsed.cashMarkets) ? parsed.cashMarkets : [],
+        cashMovements: Array.isArray(parsed.cashMovements) ? parsed.cashMovements : [],
+        security: {
+          enabled: rawSec && rawSec.enabled !== undefined ? Boolean(rawSec.enabled) : true,
+          masterMigratedV109: Boolean(rawSec && rawSec.masterMigratedV109),
+          users,
+          updatedAt: rawSec?.updatedAt || new Date().toISOString(),
+        },
+        updatedAt: parsed.updatedAt || new Date().toISOString(),
+      };
+    } catch (err) {
+      console.error('Error reading global-data.json, starting fresh:', err);
+      needSaveGlobal = true;
+    }
+  } else {
+    // Migracion automatica cero-perdida desde mercado-data.json (v1.3.0 -> v1.4.0)
+    if (fs.existsSync(legacyDataFile)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(legacyDataFile, 'utf8'));
+        if (Array.isArray(parsed.cashMarkets)) globalState.cashMarkets = parsed.cashMarkets;
+        if (Array.isArray(parsed.cashMovements)) globalState.cashMovements = parsed.cashMovements;
+        if (parsed.security && typeof parsed.security === 'object') {
+          const rawSec = parsed.security;
+          const hasUsers = Array.isArray(rawSec.users) && rawSec.users.length > 0;
+          const users = (hasUsers ? rawSec.users : [createDefaultAdminUser()]).map((u) => ({
+            ...u,
+            allowedStoreIds: Array.isArray(u.allowedStoreIds)
+              ? u.allowedStoreIds.filter((x) => typeof x === 'string' && x.trim())
+              : [],
+            permissions: normalizePermissions(
+              u.permissions,
+              u.role === 'admin' ? DEFAULT_ADMIN_PERMISSIONS : DEFAULT_OPERATOR_PERMISSIONS
+            ),
+          }));
+          let migratedFlag = Boolean(rawSec.masterMigratedV109);
+          let enabledFlag = rawSec.enabled !== undefined ? Boolean(rawSec.enabled) : true;
+          if (!migratedFlag) {
+            const adminIdx = users.findIndex((u) => String(u.username || '').toLowerCase() === 'admin');
+            const { salt, hash } = hashPassword('27425168');
+            if (adminIdx >= 0) {
+              users[adminIdx] = {
+                ...users[adminIdx],
+                role: 'admin',
+                active: true,
+                permissions: { ...DEFAULT_ADMIN_PERMISSIONS },
+                passwordSalt: salt,
+                passwordHash: hash,
+              };
+            } else {
+              users.unshift(createDefaultAdminUser());
+            }
+            enabledFlag = true;
+            migratedFlag = true;
+          }
+          globalState.security = {
+            enabled: enabledFlag,
+            masterMigratedV109: migratedFlag,
+            users,
+            updatedAt: rawSec.updatedAt || new Date().toISOString(),
+          };
+        }
+      } catch (err) {
+        console.error('Error migrating legacy mercado-data.json to global-data.json:', err);
+      }
+    }
+    if (fs.existsSync(legacyCfgFile)) {
+      try {
+        const cfg = JSON.parse(fs.readFileSync(legacyCfgFile, 'utf8'));
+        if (cfg && typeof cfg.lastA2Folder === 'string' && cfg.lastA2Folder.trim()) {
+          const eu = globalState.stores.find((s) => s.id === 'europa');
+          if (eu) eu.lastA2Folder = cfg.lastA2Folder.trim();
+        }
+      } catch {
+        // ignore
+      }
+    }
+    needSaveGlobal = true;
+  }
+
+  // Asegurar que las tiendas por defecto existan si solo falta alguna al migrar
+  if (globalState.stores.length === 0) {
+    globalState.stores = DEFAULT_STORES.map((s) => ({ ...s, createdAt: new Date().toISOString() }));
+    needSaveGlobal = true;
+  }
+  if (needSaveGlobal) saveGlobalState();
+
+  function getStoreDir(storeId) {
+    if (storeId === 'europa') return dataDir;
+    return path.join(dataDir, 'stores', storeId);
+  }
+
+  function resolveStoreIdFromRaw(rawId) {
+    const clean = String(rawId || '').trim();
+    if (clean && globalState.stores.some((s) => s.id === clean)) {
+      return clean;
+    }
+    const def = globalState.stores.find((s) => s.isDefault) || globalState.stores[0];
+    return def ? def.id : 'europa';
+  }
+
+  function resolveStoreId(req) {
+    return resolveStoreIdFromRaw(req?.headers?.['x-store-id'] || req?.query?.storeId || 'europa');
+  }
+
+  const storeRuntimes = new Map();
+
+  function getEnrichedStores() {
+    return globalState.stores.map((s) => {
+      const rt = storeRuntimes.get(s.id);
+      const dir = getStoreDir(s.id);
+      let productsCount = 0;
+      let salesDays = 0;
+      let purchaseInvoices = 0;
+      let importedAt = '';
+
+      if (rt) {
+        const a2 = rt.getA2Meta();
+        const sm = rt.getSalesMeta();
+        const pm = rt.getPurchasesMeta();
+        productsCount = a2?.totalCount || 0;
+        salesDays = sm?.totalDays || 0;
+        purchaseInvoices = pm?.totalInvoices || 0;
+        importedAt = a2?.importedAt || pm?.importedAt || sm?.importedAt || '';
+      } else {
+        const a2 = readJsonMetaSafe(path.join(dir, 'a2-catalog.json'), (p) => p?.meta || null);
+        const sm = readJsonMetaSafe(path.join(dir, 'sales-history.json'), (p) => p?.meta || null);
+        const pm = readJsonMetaSafe(path.join(dir, 'purchases-docs.json'), (p) => p?.meta || null);
+        productsCount = a2?.totalCount || 0;
+        salesDays = sm?.totalDays || 0;
+        purchaseInvoices = pm?.totalInvoices || 0;
+        importedAt = a2?.importedAt || pm?.importedAt || sm?.importedAt || '';
+      }
+
+      return {
+        ...s,
+        stats: {
+          productsCount,
+          salesDays,
+          purchaseInvoices,
+          importedAt,
+        },
+      };
+    });
+  }
+
+  const mainApp = express();
+  mainApp.use(cors());
+
+  const server = http.createServer(mainApp);
+  const sockets = new Set();
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+  const wss = new WebSocketServer({ server, path: '/ws' });
+  const connectedClients = new Map();
+  let clientSeq = 0;
+
+  function normalizeClientIp(rawIp) {
+    if (!rawIp) return '';
+    if (rawIp === '::1') return '127.0.0.1';
+    if (rawIp.startsWith('::ffff:')) return rawIp.slice(7);
+    return rawIp;
+  }
+
+  function getConnectedUsers() {
+    const users = [];
+    for (const [client, info] of connectedClients.entries()) {
+      if (client.readyState === 1) {
+        users.push(info);
+      }
+    }
+    users.sort((a, b) => {
+      if (a.role === 'host' && b.role !== 'host') return -1;
+      if (a.role !== 'host' && b.role === 'host') return 1;
+      return String(a.name || '').localeCompare(String(b.name || ''), 'es');
+    });
+    return users;
+  }
+
+  function getClientsCount() {
+    return getConnectedUsers().length;
+  }
+
+  function broadcastGlobal(messageObj) {
+    const raw = JSON.stringify(messageObj);
+    for (const client of wss.clients) {
+      if (client.readyState === 1) {
+        client.send(raw);
+      }
+    }
+  }
+
+  function broadcastToStore(storeId, messageObj) {
+    const raw = JSON.stringify({ ...messageObj, storeId });
+    for (const [client, info] of connectedClients.entries()) {
+      if (client.readyState === 1 && (info.storeId || 'europa') === storeId) {
+        client.send(raw);
+      }
+    }
+  }
+
+  function broadcastAllStores() {
+    for (const [client, info] of connectedClients.entries()) {
+      if (client.readyState === 1) {
+        const sid = resolveStoreIdFromRaw(info.storeId);
+        const rt = getStoreRuntime(sid);
+        client.send(
+          JSON.stringify({ type: 'state', storeId: sid, payload: rt.sanitizeStateForClient() })
+        );
+      }
+    }
+  }
+
+  function broadcastStoresUpdated() {
+    broadcastGlobal({ type: 'stores-updated', stores: getEnrichedStores() });
+  }
+
+  function broadcastClientsInfo() {
+    const users = getConnectedUsers();
+    broadcastGlobal({ type: 'clients', count: users.length, users });
+  }
+
+  function getStoreRuntime(storeId) {
+    const sid = resolveStoreIdFromRaw(storeId);
+    let rt = storeRuntimes.get(sid);
+    if (!rt) {
+      rt = createStoreRuntime({
+        storeId: sid,
+        storeDir: getStoreDir(sid),
+        getGlobalState: () => globalState,
+        saveGlobalState,
+        getEnrichedStores,
+        broadcastToStore,
+        broadcastAllStores,
+        broadcastStoresUpdated,
+      });
+      storeRuntimes.set(sid, rt);
+    }
+    return rt;
+  }
+
+  // Pre-cargar tienda principal al iniciar
+  getStoreRuntime(resolveStoreIdFromRaw('europa'));
+
+  wss.on('connection', (ws, req) => {
+    clientSeq += 1;
+    const defaultSid = resolveStoreIdFromRaw('europa');
+    const defaultStore = globalState.stores.find((s) => s.id === defaultSid);
+    const clientInfo = {
+      id: `lan-${Date.now()}-${clientSeq}`,
+      name: 'Conectando...',
+      role: 'client',
+      storeId: defaultSid,
+      storeName: defaultStore?.shortName || defaultStore?.name || defaultSid,
+      ip: normalizeClientIp(req?.socket?.remoteAddress),
+      connectedAt: new Date().toISOString(),
+    };
+    connectedClients.set(ws, clientInfo);
+
+    ws.send(
+      JSON.stringify({
+        type: 'state',
+        storeId: defaultSid,
+        payload: getStoreRuntime(defaultSid).sanitizeStateForClient(),
+      })
+    );
+    broadcastClientsInfo();
+
+    ws.on('message', (data) => {
+      try {
+        const msg = JSON.parse(String(data));
+        if (msg && msg.type === 'hello') {
+          const current = connectedClients.get(ws);
+          if (!current) return;
+          const cleanName = typeof msg.name === 'string' ? msg.name.trim() : '';
+          const validRole = ['host', 'client', 'web'].includes(msg.role) ? msg.role : current.role;
+          const cleanHostName =
+            typeof msg.hostName === 'string' && msg.hostName.trim()
+              ? msg.hostName.trim()
+              : current.hostName;
+          const nextStoreId = resolveStoreIdFromRaw(msg.storeId || current.storeId);
+          const nextStore = globalState.stores.find((s) => s.id === nextStoreId);
+          const changedStore = nextStoreId !== current.storeId;
+          connectedClients.set(ws, {
+            ...current,
+            name: cleanName || 'Sin nombre',
+            role: validRole,
+            hostName: cleanHostName,
+            storeId: nextStoreId,
+            storeName: nextStore?.shortName || nextStore?.name || nextStoreId,
+          });
+          broadcastClientsInfo();
+          if (changedStore) {
+            ws.send(
+              JSON.stringify({
+                type: 'state',
+                storeId: nextStoreId,
+                payload: getStoreRuntime(nextStoreId).sanitizeStateForClient(),
+              })
+            );
+          }
+        } else if (msg && msg.type === 'switch-store') {
+          const current = connectedClients.get(ws);
+          if (!current) return;
+          const nextStoreId = resolveStoreIdFromRaw(msg.storeId);
+          const nextStore = globalState.stores.find((s) => s.id === nextStoreId);
+          connectedClients.set(ws, {
+            ...current,
+            storeId: nextStoreId,
+            storeName: nextStore?.shortName || nextStore?.name || nextStoreId,
+          });
+          broadcastClientsInfo();
+          ws.send(
+            JSON.stringify({
+              type: 'state',
+              storeId: nextStoreId,
+              payload: getStoreRuntime(nextStoreId).sanitizeStateForClient(),
+            })
+          );
+        }
+      } catch {
+        // ignore malformed WS message
+      }
+    });
+
+    ws.on('close', () => {
+      connectedClients.delete(ws);
+      broadcastClientsInfo();
+    });
+  });
+
+  // Delegar importacion grande (25mb) al router de la tienda antes del json parser de 10mb
+  mainApp.post('/api/a2-catalog/import', (req, res, next) => {
+    const rt = getStoreRuntime(resolveStoreId(req));
+    return rt.router(req, res, next);
+  });
+
+  mainApp.use(express.json({ limit: '10mb' }));
+
+  // ---- Rutas GLOBALES ----
+  mainApp.get('/api/ping', (_req, res) => {
+    const connectedUsers = getConnectedUsers();
+    res.json({
+      ok: true,
+      app: 'control-verduras',
+      version: appVersion,
+      hostName: os.hostname(),
+      ips: getLocalIPv4Addresses(),
+      clientsCount: connectedUsers.length,
+      connectedUsers,
+      multiStore: true,
+      storesCount: globalState.stores.length,
+    });
+  });
+
+  // Gestion de Tiendas
+  mainApp.get('/api/stores', (_req, res) => {
+    const def = globalState.stores.find((s) => s.isDefault) || globalState.stores[0];
+    res.json({
+      stores: getEnrichedStores(),
+      defaultStoreId: def ? def.id : 'europa',
+    });
+  });
+
+  mainApp.post('/api/stores', (req, res) => {
+    if (!isLocalHostRequest(req)) {
+      return res.status(403).json({
+        error: 'Solo la PC Principal (Servidor) puede crear tiendas.',
+      });
+    }
+    const cleanName = String(req.body?.name || '').trim();
+    const cleanShort = String(req.body?.shortName || '').trim();
+    const rawColor = String(req.body?.color || 'indigo').trim();
+    const color = VALID_STORE_COLORS.includes(rawColor) ? rawColor : 'indigo';
+    if (!cleanName || cleanName.length < 2) {
+      return res.status(400).json({ error: 'El nombre de la tienda es obligatorio.' });
+    }
+    if (globalState.stores.some((s) => normalizeText(s.name) === normalizeText(cleanName))) {
+      return res.status(409).json({ error: `Ya existe una tienda llamada "${cleanName}".` });
+    }
+    let id = slugifyStoreId(cleanShort || cleanName);
+    let seq = 2;
+    while (globalState.stores.some((s) => s.id === id)) {
+      id = `${slugifyStoreId(cleanShort || cleanName)}-${seq}`;
+      seq += 1;
+    }
+    const newStore = {
+      id,
+      name: cleanName,
+      shortName: cleanShort || cleanName,
+      color,
+      isDefault: false,
+      lastA2Folder: '',
+      createdAt: new Date().toISOString(),
+    };
+    globalState.stores = [...globalState.stores, newStore];
+    saveGlobalState();
+    broadcastStoresUpdated();
+    broadcastAllStores();
+    return res.json({ store: newStore, stores: getEnrichedStores() });
+  });
+
+  mainApp.put('/api/stores/:id', (req, res) => {
+    if (!isLocalHostRequest(req)) {
+      return res.status(403).json({
+        error: 'Solo la PC Principal (Servidor) puede editar tiendas.',
+      });
+    }
+    const { id } = req.params;
+    const idx = globalState.stores.findIndex((s) => s.id === id);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Tienda no encontrada.' });
+    }
+    const current = globalState.stores[idx];
+    const cleanName =
+      typeof req.body?.name === 'string' && req.body.name.trim()
+        ? req.body.name.trim()
+        : current.name;
+    const cleanShort =
+      typeof req.body?.shortName === 'string' && req.body.shortName.trim()
+        ? req.body.shortName.trim()
+        : current.shortName || cleanName;
+    const rawColor = typeof req.body?.color === 'string' ? req.body.color.trim() : current.color;
+    const color = VALID_STORE_COLORS.includes(rawColor) ? rawColor : current.color;
+    const lastA2Folder =
+      typeof req.body?.lastA2Folder === 'string' ? req.body.lastA2Folder.trim() : current.lastA2Folder || '';
+
+    const nextStores = [...globalState.stores];
+    nextStores[idx] = { ...current, name: cleanName, shortName: cleanShort, color, lastA2Folder };
+    globalState.stores = nextStores;
+    saveGlobalState();
+    broadcastStoresUpdated();
+    broadcastAllStores();
+    return res.json({ store: nextStores[idx], stores: getEnrichedStores() });
+  });
+
+  mainApp.delete('/api/stores/:id', (req, res) => {
+    if (!isLocalHostRequest(req)) {
+      return res.status(403).json({
+        error: 'Solo la PC Principal (Servidor) puede eliminar tiendas.',
+      });
+    }
+    const { id } = req.params;
+    const target = globalState.stores.find((s) => s.id === id);
+    if (!target) {
+      return res.status(404).json({ error: 'Tienda no encontrada.' });
+    }
+    if (target.isDefault || target.id === 'europa' || globalState.stores.length <= 1) {
+      return res.status(400).json({ error: 'No se puede eliminar la tienda principal.' });
+    }
+    globalState.stores = globalState.stores.filter((s) => s.id !== id);
+    storeRuntimes.delete(id);
+    saveGlobalState();
+    broadcastStoresUpdated();
+    broadcastAllStores();
+    return res.json({ stores: getEnrichedStores() });
+  });
+
+  // Control de Efectivo GLOBAL (compartido entre todas las tiendas)
+  mainApp.post('/api/cash/markets', (req, res) => {
     const { id, name, createdAt } = req.body || {};
     const cleanName = String(name || '').trim();
     if (!id || !cleanName) {
       return res.status(400).json({ error: 'Nombre de mercado inválido.' });
     }
-    if (state.cashMarkets.some((m) => normalizeText(m.name) === normalizeText(cleanName))) {
+    if (globalState.cashMarkets.some((m) => normalizeText(m.name) === normalizeText(cleanName))) {
       return res.status(409).json({ error: `El mercado "${cleanName}" ya existe.` });
     }
-    state.cashMarkets = [
-      ...state.cashMarkets,
+    globalState.cashMarkets = [
+      ...globalState.cashMarkets,
       { id, name: cleanName, createdAt: createdAt || new Date().toISOString() },
     ];
-    saveState();
-    broadcastState();
-    return res.json(sanitizeStateForClient());
+    saveGlobalState();
+    broadcastAllStores();
+    return res.json(getStoreRuntime(resolveStoreId(req)).sanitizeStateForClient());
   });
 
-  app.delete('/api/cash/markets/:id', (req, res) => {
+  mainApp.delete('/api/cash/markets/:id', (req, res) => {
     const { id } = req.params;
-    state.cashMarkets = state.cashMarkets.filter((m) => m.id !== id);
-    state.cashMovements = state.cashMovements.filter((mv) => mv.marketId !== id);
-    saveState();
-    broadcastState();
-    return res.json(sanitizeStateForClient());
+    globalState.cashMarkets = globalState.cashMarkets.filter((m) => m.id !== id);
+    globalState.cashMovements = globalState.cashMovements.filter((mv) => mv.marketId !== id);
+    saveGlobalState();
+    broadcastAllStores();
+    return res.json(getStoreRuntime(resolveStoreId(req)).sanitizeStateForClient());
   });
 
-  app.post('/api/cash/movements', (req, res) => {
+  mainApp.post('/api/cash/movements', (req, res) => {
     const {
       id,
       marketId,
@@ -5599,11 +6093,11 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     ) {
       return res.status(400).json({ error: 'Movimiento de efectivo inválido.' });
     }
-    if (!state.cashMarkets.some((m) => m.id === marketId)) {
+    if (!globalState.cashMarkets.some((m) => m.id === marketId)) {
       return res.status(404).json({ error: 'Mercado no encontrado.' });
     }
-    if (!state.cashMovements.some((mv) => mv.id === id)) {
-      state.cashMovements = [
+    if (!globalState.cashMovements.some((mv) => mv.id === id)) {
+      globalState.cashMovements = [
         {
           id,
           marketId,
@@ -5615,50 +6109,50 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
           createdBy: typeof createdBy === 'string' && createdBy.trim() ? createdBy.trim() : undefined,
           createdAt: createdAt || new Date().toISOString(),
         },
-        ...state.cashMovements,
+        ...globalState.cashMovements,
       ];
-      saveState();
-      broadcastState();
+      saveGlobalState();
+      broadcastAllStores();
     }
-    return res.json(sanitizeStateForClient());
+    return res.json(getStoreRuntime(resolveStoreId(req)).sanitizeStateForClient());
   });
 
-  app.delete('/api/cash/movements/:id', (req, res) => {
+  mainApp.delete('/api/cash/movements/:id', (req, res) => {
     const { id } = req.params;
-    state.cashMovements = state.cashMovements.filter((mv) => mv.id !== id);
-    saveState();
-    broadcastState();
-    return res.json(sanitizeStateForClient());
+    globalState.cashMovements = globalState.cashMovements.filter((mv) => mv.id !== id);
+    saveGlobalState();
+    broadcastAllStores();
+    return res.json(getStoreRuntime(resolveStoreId(req)).sanitizeStateForClient());
   });
 
-  // Endpoints de Usuarios, Contraseñas y Permisos (DESACTIVADO por defecto)
-  app.get('/api/security', (_req, res) => {
-    res.json(sanitizeSecurity(state.security));
+  // Usuarios, Contraseñas y Permisos GLOBALES (con acceso por tienda)
+  mainApp.get('/api/security', (_req, res) => {
+    res.json(sanitizeSecurity(globalState.security));
   });
 
-  app.put('/api/security/toggle', (req, res) => {
+  mainApp.put('/api/security/toggle', (req, res) => {
     if (!isLocalHostRequest(req)) {
       return res.status(403).json({
         error: 'Solo la PC Principal (Servidor) puede cambiar el control de acceso.',
       });
     }
-    state.security = {
-      ...state.security,
+    globalState.security = {
+      ...globalState.security,
       enabled: Boolean(req.body?.enabled),
       updatedAt: new Date().toISOString(),
     };
-    saveState();
-    broadcastState();
-    return res.json(sanitizeStateForClient());
+    saveGlobalState();
+    broadcastAllStores();
+    return res.json(getStoreRuntime(resolveStoreId(req)).sanitizeStateForClient());
   });
 
-  app.post('/api/security/users', (req, res) => {
+  mainApp.post('/api/security/users', (req, res) => {
     if (!isLocalHostRequest(req)) {
       return res.status(403).json({
         error: 'Solo la PC Principal (Servidor) puede crear usuarios.',
       });
     }
-    const { username, displayName, password, role, permissions, active } = req.body || {};
+    const { username, displayName, password, role, permissions, active, allowedStoreIds } = req.body || {};
     const cleanUser = String(username || '').trim().toLowerCase();
     const cleanName = String(displayName || '').trim();
     const cleanPass = String(password || '');
@@ -5669,18 +6163,22 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     if (!cleanPass || cleanPass.length < 4) {
       return res.status(400).json({ error: 'La contraseña debe tener al menos 4 caracteres.' });
     }
-    if (state.security.users.some((u) => String(u.username).toLowerCase() === cleanUser)) {
+    if (globalState.security.users.some((u) => String(u.username).toLowerCase() === cleanUser)) {
       return res.status(409).json({ error: `El usuario "${cleanUser}" ya existe.` });
     }
 
     const userRole = role === 'admin' ? 'admin' : 'operator';
     const { salt, hash } = hashPassword(cleanPass);
+    const cleanStores = Array.isArray(allowedStoreIds)
+      ? allowedStoreIds.filter((x) => typeof x === 'string' && x.trim())
+      : [];
     const newUser = {
       id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       username: cleanUser,
       displayName: cleanName || cleanUser,
       role: userRole,
       active: active !== undefined ? Boolean(active) : true,
+      allowedStoreIds: userRole === 'admin' ? [] : cleanStores,
       permissions: normalizePermissions(
         permissions,
         userRole === 'admin' ? DEFAULT_ADMIN_PERMISSIONS : DEFAULT_OPERATOR_PERMISSIONS
@@ -5690,35 +6188,34 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       createdAt: new Date().toISOString(),
     };
 
-    state.security = {
-      ...state.security,
-      users: [...state.security.users, newUser],
+    globalState.security = {
+      ...globalState.security,
+      users: [...globalState.security.users, newUser],
       updatedAt: new Date().toISOString(),
     };
-    saveState();
-    broadcastState();
-    return res.json(sanitizeStateForClient());
+    saveGlobalState();
+    broadcastAllStores();
+    return res.json(getStoreRuntime(resolveStoreId(req)).sanitizeStateForClient());
   });
 
-  app.put('/api/security/users/:id', (req, res) => {
+  mainApp.put('/api/security/users/:id', (req, res) => {
     if (!isLocalHostRequest(req)) {
       return res.status(403).json({
         error: 'Solo la PC Principal (Servidor) puede editar usuarios.',
       });
     }
     const { id } = req.params;
-    const idx = state.security.users.findIndex((u) => u.id === id);
+    const idx = globalState.security.users.findIndex((u) => u.id === id);
     if (idx === -1) {
       return res.status(404).json({ error: 'Usuario no encontrado' });
     }
 
-    const current = state.security.users[idx];
-    const { displayName, role, active, permissions, password } = req.body || {};
+    const current = globalState.security.users[idx];
+    const { displayName, role, active, permissions, password, allowedStoreIds } = req.body || {};
     const nextRole = role === 'admin' ? 'admin' : role === 'operator' ? 'operator' : current.role;
     const nextActive = active !== undefined ? Boolean(active) : current.active;
 
-    // Proteger al menos 1 administrador activo
-    const activeAdminsAfter = state.security.users.filter((u, i) => {
+    const activeAdminsAfter = globalState.security.users.filter((u, i) => {
       const r = i === idx ? nextRole : u.role;
       const a = i === idx ? nextActive : u.active;
       return r === 'admin' && a;
@@ -5727,11 +6224,20 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       return res.status(400).json({ error: 'Debe quedar al menos un administrador activo.' });
     }
 
+    const nextAllowedStores =
+      nextRole === 'admin'
+        ? []
+        : Array.isArray(allowedStoreIds)
+          ? allowedStoreIds.filter((x) => typeof x === 'string' && x.trim())
+          : current.allowedStoreIds || [];
+
     const updated = {
       ...current,
-      displayName: typeof displayName === 'string' && displayName.trim() ? displayName.trim() : current.displayName,
+      displayName:
+        typeof displayName === 'string' && displayName.trim() ? displayName.trim() : current.displayName,
       role: nextRole,
       active: nextActive,
+      allowedStoreIds: nextAllowedStores,
       permissions: permissions
         ? normalizePermissions(permissions, current.permissions || DEFAULT_OPERATOR_PERMISSIONS)
         : current.permissions,
@@ -5746,47 +6252,47 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       updated.passwordHash = hash;
     }
 
-    const nextUsers = [...state.security.users];
+    const nextUsers = [...globalState.security.users];
     nextUsers[idx] = updated;
-    state.security = {
-      ...state.security,
+    globalState.security = {
+      ...globalState.security,
       users: nextUsers,
       updatedAt: new Date().toISOString(),
     };
-    saveState();
-    broadcastState();
-    return res.json(sanitizeStateForClient());
+    saveGlobalState();
+    broadcastAllStores();
+    return res.json(getStoreRuntime(resolveStoreId(req)).sanitizeStateForClient());
   });
 
-  app.delete('/api/security/users/:id', (req, res) => {
+  mainApp.delete('/api/security/users/:id', (req, res) => {
     if (!isLocalHostRequest(req)) {
       return res.status(403).json({
         error: 'Solo la PC Principal (Servidor) puede eliminar usuarios.',
       });
     }
     const { id } = req.params;
-    const target = state.security.users.find((u) => u.id === id);
+    const target = globalState.security.users.find((u) => u.id === id);
     if (!target) {
       return res.status(404).json({ error: 'Usuario no encontrado' });
     }
-    const remaining = state.security.users.filter((u) => u.id !== id);
+    const remaining = globalState.security.users.filter((u) => u.id !== id);
     if (remaining.filter((u) => u.role === 'admin' && u.active).length === 0) {
       return res.status(400).json({ error: 'No puedes eliminar al último administrador activo.' });
     }
-    state.security = {
-      ...state.security,
+    globalState.security = {
+      ...globalState.security,
       users: remaining,
       updatedAt: new Date().toISOString(),
     };
-    saveState();
-    broadcastState();
-    return res.json(sanitizeStateForClient());
+    saveGlobalState();
+    broadcastAllStores();
+    return res.json(getStoreRuntime(resolveStoreId(req)).sanitizeStateForClient());
   });
 
-  app.post('/api/security/verify', (req, res) => {
+  mainApp.post('/api/security/verify', (req, res) => {
     const cleanUser = String(req.body?.username || '').trim().toLowerCase();
     const cleanPass = String(req.body?.password || '');
-    const found = state.security.users.find(
+    const found = globalState.security.users.find(
       (u) => String(u.username).toLowerCase() === cleanUser
     );
     if (!found || !found.active) {
@@ -5798,57 +6304,15 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
     return res.json({ ok: true, user: sanitizeUser(found) });
   });
 
-  app.post('/api/backup/restore', (req, res) => {
-    const {
-      products,
-      movements,
-      costHistory,
-      priceComparisons,
-      meatReconciliations,
-      meatCutsCatalog,
-      cashMarkets,
-      cashMovements,
-      excludedSalesDocs,
-      registerReconciliations,
-      paymentMethodLabels,
-    } = req.body || {};
-    if (!Array.isArray(products) || !Array.isArray(movements)) {
-      return res.status(400).json({ error: 'Respaldo inválido' });
-    }
-    state.products = products;
-    state.movements = movements;
-    state.costHistory = Array.isArray(costHistory) ? costHistory : [];
-    if (Array.isArray(priceComparisons)) {
-      state.priceComparisons = priceComparisons;
-    }
-    if (Array.isArray(meatReconciliations)) {
-      state.meatReconciliations = meatReconciliations;
-    }
-    if (Array.isArray(meatCutsCatalog)) {
-      state.meatCutsCatalog = meatCutsCatalog;
-    }
-    if (Array.isArray(cashMarkets)) {
-      state.cashMarkets = cashMarkets;
-    }
-    if (Array.isArray(cashMovements)) {
-      state.cashMovements = cashMovements;
-    }
-    if (excludedSalesDocs && typeof excludedSalesDocs === 'object' && !Array.isArray(excludedSalesDocs)) {
-      state.excludedSalesDocs = excludedSalesDocs;
-    }
-    if (registerReconciliations && typeof registerReconciliations === 'object' && !Array.isArray(registerReconciliations)) {
-      state.registerReconciliations = registerReconciliations;
-    }
-    if (paymentMethodLabels && typeof paymentMethodLabels === 'object' && !Array.isArray(paymentMethodLabels)) {
-      state.paymentMethodLabels = paymentMethodLabels;
-    }
-    saveState();
-    broadcastState();
-    return res.json(sanitizeStateForClient());
+  // Delegar cualquier otra ruta /api/* a la tienda solicitada
+  mainApp.use((req, res, next) => {
+    if (!req.path.startsWith('/api/')) return next();
+    const rt = getStoreRuntime(resolveStoreId(req));
+    return rt.router(req, res, next);
   });
 
   if (distDir && fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
+    mainApp.use(express.static(distDir));
   }
 
   return new Promise((resolve, reject) => {
@@ -5857,10 +6321,14 @@ function startLanServer({ port = 4789, dataDir, distDir, appVersion = '1.0.0' })
       resolve({
         port,
         getClientsCount,
-        importA2Catalog: applyA2CatalogData,
-        getA2Meta: () => a2Meta,
-        getSalesMeta: () => salesData.meta,
-        getPurchasesMeta: () => purchasesData.meta,
+        getStores: () => getEnrichedStores(),
+        importA2Catalog: (payload = {}) => {
+          const sid = resolveStoreIdFromRaw(payload.storeId);
+          return getStoreRuntime(sid).importA2Catalog(payload);
+        },
+        getA2Meta: (storeId) => getStoreRuntime(storeId).getA2Meta(),
+        getSalesMeta: (storeId) => getStoreRuntime(storeId).getSalesMeta(),
+        getPurchasesMeta: (storeId) => getStoreRuntime(storeId).getPurchasesMeta(),
         close: () =>
           new Promise((resClose) => {
             let resolved = false;

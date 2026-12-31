@@ -42,12 +42,25 @@ import type {
   SalesSummaryResponse,
   SalesSummaryTotals,
   SecuritySettings,
+  StoreColor,
+  StoreInfo,
   UnitType,
   UserPermissions,
   VerduraA2SyncUpdate,
 } from '../types';
 
 export type LanConnectionStatus = 'local' | 'connecting' | 'connected' | 'reconnecting';
+
+let activeStoreId = 'europa';
+
+export function setActiveStoreId(storeId: string): void {
+  const clean = String(storeId || '').trim();
+  if (clean) activeStoreId = clean;
+}
+
+export function getActiveStoreId(): string {
+  return activeStoreId;
+}
 
 export function buildLanBaseUrl(config: LanConfig | null): string | null {
   if (typeof window === 'undefined') return null;
@@ -134,9 +147,17 @@ export class LanApiError extends Error {
 }
 
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const extraHeaders =
+    options?.headers && typeof options.headers === 'object' && !Array.isArray(options.headers)
+      ? (options.headers as Record<string, string>)
+      : {};
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
     ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Store-Id': activeStoreId,
+      ...extraHeaders,
+    },
   });
   if (!res.ok) {
     let msg = `Error HTTP ${res.status}`;
@@ -738,6 +759,7 @@ export async function apiCreateUser(
     displayName: string;
     password: string;
     role: 'admin' | 'operator';
+    allowedStoreIds?: string[];
     permissions: UserPermissions;
     active?: boolean;
   }
@@ -756,6 +778,7 @@ export async function apiUpdateUser(
     password?: string;
     role?: 'admin' | 'operator';
     active?: boolean;
+    allowedStoreIds?: string[];
     permissions?: UserPermissions;
   }
 ): Promise<LanAppState> {
@@ -763,6 +786,47 @@ export async function apiUpdateUser(
     method: 'PUT',
     body: JSON.stringify(patch),
   });
+}
+
+// ==================== MULTI-TIENDA ====================
+export async function apiGetStores(
+  baseUrl: string
+): Promise<{ stores: StoreInfo[]; defaultStoreId: string }> {
+  return requestJson<{ stores: StoreInfo[]; defaultStoreId: string }>(`${baseUrl}/api/stores`);
+}
+
+export async function apiCreateStore(
+  baseUrl: string,
+  payload: { name: string; shortName?: string; color?: StoreColor }
+): Promise<{ store: StoreInfo; stores: StoreInfo[] }> {
+  return requestJson<{ store: StoreInfo; stores: StoreInfo[] }>(`${baseUrl}/api/stores`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function apiUpdateStore(
+  baseUrl: string,
+  id: string,
+  patch: { name?: string; shortName?: string; color?: StoreColor; lastA2Folder?: string }
+): Promise<{ store: StoreInfo; stores: StoreInfo[] }> {
+  return requestJson<{ store: StoreInfo; stores: StoreInfo[] }>(
+    `${baseUrl}/api/stores/${encodeURIComponent(id)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }
+  );
+}
+
+export async function apiDeleteStore(
+  baseUrl: string,
+  id: string
+): Promise<{ stores: StoreInfo[] }> {
+  return requestJson<{ stores: StoreInfo[] }>(
+    `${baseUrl}/api/stores/${encodeURIComponent(id)}`,
+    { method: 'DELETE' }
+  );
 }
 
 export async function apiDeleteUser(baseUrl: string, id: string): Promise<LanAppState> {
@@ -1005,6 +1069,7 @@ export interface LanClientIdentity {
 export interface LanWebSocketHandle {
   disconnect: () => void;
   sendIdentity: (identity: LanClientIdentity) => void;
+  switchStore: (storeId: string) => void;
 }
 
 export function connectLanWebSocket(
@@ -1017,6 +1082,7 @@ export function connectLanWebSocket(
     onA2CatalogUpdated?: (meta: A2CatalogMeta | null) => void;
     onSalesUpdated?: (meta: SalesHistoryMeta | null) => void;
     onPurchasesUpdated?: (meta: PurchasesHistoryMeta | null) => void;
+    onStoresUpdated?: (stores: StoreInfo[]) => void;
     identity?: LanClientIdentity;
   }
 ): LanWebSocketHandle {
@@ -1036,6 +1102,7 @@ export function connectLanWebSocket(
           name: currentIdentity.name,
           role: currentIdentity.role,
           hostName: currentIdentity.hostName,
+          storeId: activeStoreId,
         })
       );
     } catch {
@@ -1062,15 +1129,25 @@ export function connectLanWebSocket(
     socket.onmessage = (event) => {
       try {
         const msg = JSON.parse(String(event.data));
-        if (msg?.type === 'state' && msg.payload) {
-          callbacks.onState(msg.payload);
-        } else if (msg?.type === 'clients') {
+        if (msg?.type === 'stores-updated' && Array.isArray(msg.stores)) {
+          callbacks.onStoresUpdated?.(msg.stores);
+          return;
+        }
+        if (msg?.type === 'clients') {
           if (typeof msg.count === 'number') {
             callbacks.onClientsCount?.(msg.count);
           }
           if (Array.isArray(msg.users)) {
             callbacks.onClientsChange?.(msg.users);
           }
+          return;
+        }
+        // Filtrar mensajes por tienda activa para evitar mezclas
+        if (msg?.storeId && msg.storeId !== activeStoreId) {
+          return;
+        }
+        if (msg?.type === 'state' && msg.payload) {
+          callbacks.onState(msg.payload);
         } else if (msg?.type === 'a2-catalog-updated') {
           callbacks.onA2CatalogUpdated?.(msg.meta || null);
         } else if (msg?.type === 'sales-updated') {
@@ -1109,6 +1186,14 @@ export function connectLanWebSocket(
     sendIdentity: (identity: LanClientIdentity) => {
       currentIdentity = identity;
       sendHello();
+    },
+    switchStore: (storeId: string) => {
+      if (!socket || socket.readyState !== WebSocket.OPEN) return;
+      try {
+        socket.send(JSON.stringify({ type: 'switch-store', storeId }));
+      } catch {
+        // ignore
+      }
     },
     disconnect: () => {
       closedByUser = true;

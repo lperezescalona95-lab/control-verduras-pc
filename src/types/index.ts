@@ -61,8 +61,30 @@ export interface A2SearchResponse {
   limit: number;
 }
 
+export type StoreColor = 'emerald' | 'sky' | 'indigo' | 'amber' | 'rose' | 'violet';
+
+export interface StoreStats {
+  productsCount: number;
+  salesDays: number;
+  purchaseInvoices: number;
+  importedAt: string;
+}
+
+export interface StoreInfo {
+  id: string;
+  name: string;
+  shortName?: string;
+  color: StoreColor;
+  isDefault?: boolean;
+  lastA2Folder?: string;
+  createdAt?: string;
+  stats?: StoreStats;
+}
+
 export interface A2ImportResult {
   ok: boolean;
+  storeId?: string;
+  stores?: StoreInfo[];
   meta: A2CatalogMeta;
   salesMeta?: SalesHistoryMeta | null;
   purchasesMeta?: PurchasesHistoryMeta | null;
@@ -962,6 +984,7 @@ export interface AppUser {
   displayName: string;
   role: 'admin' | 'operator';
   active: boolean;
+  allowedStoreIds?: string[];
   permissions: UserPermissions;
   createdAt: string;
 }
@@ -1060,6 +1083,8 @@ export interface ConnectedLanUser {
   id: string;
   name: string;
   role: 'host' | 'client' | 'web';
+  storeId?: string;
+  storeName?: string;
   ip?: string;
   hostName?: string;
   connectedAt: string;
@@ -1150,6 +1175,8 @@ export interface LanAppState {
   registerReconciliations?: Record<string, RegisterReconciliationRecord>;
   paymentMethodLabels?: Record<string, string>;
   security?: SecuritySettings;
+  stores?: StoreInfo[];
+  activeStoreId?: string;
   updatedAt?: string;
 }
 

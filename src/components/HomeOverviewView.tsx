@@ -22,6 +22,7 @@ import type {
   PriceComparisonList,
   PurchasesHistoryMeta,
   SalesHistoryMeta,
+  StoreInfo,
   TabId,
   UserPermissions,
 } from '../types';
@@ -38,6 +39,7 @@ interface HomeOverviewViewProps {
   a2Meta: A2CatalogMeta | null;
   salesMeta: SalesHistoryMeta | null;
   purchasesMeta?: PurchasesHistoryMeta | null;
+  activeStore?: StoreInfo | null;
   movements: Movement[];
   comparisons: PriceComparisonList[];
   meatReconciliations: MeatReconciliation[];
@@ -57,6 +59,7 @@ export const HomeOverviewView: React.FC<HomeOverviewViewProps> = ({
   a2Meta,
   salesMeta,
   purchasesMeta,
+  activeStore,
   movements,
   comparisons,
   meatReconciliations,
@@ -185,7 +188,7 @@ export const HomeOverviewView: React.FC<HomeOverviewViewProps> = ({
       tab: 'efectivo',
       perm: 'efectivo',
       title: 'Control de Efectivo',
-      desc: 'Entradas y salidas por mercado',
+      desc: 'Global (compartido entre tiendas)',
       icon: <Banknote className="h-5 w-5" />,
       accent: 'bg-teal-500/12 text-teal-700',
     },
@@ -216,6 +219,7 @@ export const HomeOverviewView: React.FC<HomeOverviewViewProps> = ({
         <div>
           <p className="text-xs font-bold uppercase tracking-wide text-emerald-700">
             {userRoleLabel} · {connectionLabel}
+            {activeStore ? ` · ${activeStore.name}` : ''}
           </p>
           <h2 className="mt-0.5 text-2xl font-extrabold text-slate-900 dark:text-slate-100">
             Hola, {userName || 'Usuario'}
@@ -247,7 +251,7 @@ export const HomeOverviewView: React.FC<HomeOverviewViewProps> = ({
             onClick={() => onNavigate('efectivo')}
             className="glass-card rounded-2xl p-4 text-left transition hover:border-emerald-400"
           >
-            <p className="text-xs font-semibold text-slate-500">Efectivo en Mercados (Bs.)</p>
+            <p className="text-xs font-semibold text-slate-500">Efectivo en Mercados (Bs. · Global)</p>
             <p className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900 dark:text-slate-100">
               {formatBs(cashSplit.total)}
             </p>
