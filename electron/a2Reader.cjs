@@ -812,7 +812,7 @@ function readSalesFromFolder(resolvedDir) {
 
         const docObj = {
           v: 3,
-          key: `${channel}-${auto}`,
+          key: `${channel}-${dateIso || 'nodate'}-${auto}`,
           auto,
           channel,
           currency,
@@ -1706,7 +1706,9 @@ function readPurchasesFromFolder(resolvedDir) {
     const toBs = (v) => (currency === 'BS' ? round2(v) : exchangeRate > 1 ? round2(v * exchangeRate) : 0);
 
     const docType = isFactura ? 'factura' : 'orden_pendiente';
-    const key = isFactura ? `compra:${auto}` : `oc:${auto}`;
+    const key = isFactura
+      ? `compra:${dateIso || 'nodate'}:${auto}`
+      : `oc:${dateIso || 'nodate'}:${auto}`;
 
     if (supplierCode) {
       seenSuppliers[supplierCode] = {

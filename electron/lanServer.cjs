@@ -425,34 +425,72 @@ function createStoreRuntime({
     }
   }
 
-  function mergeSalesDocs(incomingDocs, coveredDates) {
+  function mergeSalesDocs(incomingDocs, coveredCajaDates, coveredNotaDates) {
     if (!Array.isArray(incomingDocs)) return;
-    const datesToReplace = new Set();
-    if (coveredDates && typeof coveredDates[Symbol.iterator] === 'function') {
-      for (const dt of coveredDates) {
+    const cajaDatesToReplace = new Set();
+    const notaDatesToReplace = new Set();
+
+    if (coveredCajaDates && typeof coveredCajaDates[Symbol.iterator] === 'function') {
+      for (const dt of coveredCajaDates) {
         if (typeof dt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dt)) {
-          datesToReplace.add(dt);
+          cajaDatesToReplace.add(dt);
+        }
+      }
+    }
+    if (coveredNotaDates && typeof coveredNotaDates[Symbol.iterator] === 'function') {
+      for (const dt of coveredNotaDates) {
+        if (typeof dt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dt)) {
+          notaDatesToReplace.add(dt);
         }
       }
     }
     for (let i = 0; i < incomingDocs.length; i += 1) {
       const d = incomingDocs[i];
-      if (d && typeof d.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.date)) {
-        datesToReplace.add(d.date);
-      }
+      if (!d || typeof d.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d.date)) continue;
+      if (d.channel === 'caja') cajaDatesToReplace.add(d.date);
+      else if (d.channel === 'nota') notaDatesToReplace.add(d.date);
     }
-    if (datesToReplace.size > 0) {
-      for (const [key, existing] of salesDocsMap.entries()) {
-        if (existing && datesToReplace.has(existing.date)) {
-          salesDocsMap.delete(key);
-        }
+
+    // Guardar exclusiones manuales por firma (canal|fecha|docNumber) antes de reemplazar,
+    // para migrarlas automaticamente si un documento cambia de llave legacy a llave con fecha.
+    const removedExclusionsBySig = new Map();
+    for (const [key, existing] of salesDocsMap.entries()) {
+      if (!existing) continue;
+      const shouldDelete =
+        existing.channel === 'caja'
+          ? cajaDatesToReplace.has(existing.date)
+          : existing.channel === 'nota'
+            ? notaDatesToReplace.has(existing.date)
+            : cajaDatesToReplace.has(existing.date) || notaDatesToReplace.has(existing.date);
+      if (!shouldDelete) continue;
+
+      if (state.excludedSalesDocs && state.excludedSalesDocs[key]) {
+        const sig = `${existing.channel}|${existing.date}|${String(existing.docNumber || '').trim()}`;
+        removedExclusionsBySig.set(sig, {
+          oldKey: key,
+          record: state.excludedSalesDocs[key],
+        });
       }
+      salesDocsMap.delete(key);
     }
+
+    let exclusionsMigrated = false;
     for (let i = 0; i < incomingDocs.length; i += 1) {
       const d = incomingDocs[i];
       if (d && d.key && Array.isArray(d.lines) && d.date) {
         salesDocsMap.set(d.key, d);
+        const sig = `${d.channel}|${d.date}|${String(d.docNumber || '').trim()}`;
+        const prevEx = removedExclusionsBySig.get(sig);
+        if (prevEx && prevEx.oldKey !== d.key) {
+          if (!state.excludedSalesDocs) state.excludedSalesDocs = {};
+          state.excludedSalesDocs[d.key] = { ...prevEx.record, key: d.key };
+          delete state.excludedSalesDocs[prevEx.oldKey];
+          exclusionsMigrated = true;
+        }
       }
+    }
+    if (exclusionsMigrated) {
+      saveState();
     }
     saveSalesDocsToDisk();
   }
@@ -632,14 +670,86 @@ function createStoreRuntime({
       return salesData.meta;
     }
 
-    // Regla anti-duplicados: cada fecha presente en el archivo nuevo REEMPLAZA ese dia completo
+    // Blindaje de cierre de periodo: detectar que fechas realmente traen Caja vs Notas.
+    // Si a2Softway arrastra Notas de Entrega viejas de un periodo cerrado (con Caja en 0),
+    // preservamos intactas las ventas y facturas de Caja ya guardadas de esos dias.
+    const cajaDatesSet = new Set();
+    const notaDatesSet = new Set();
     const incomingDates = Object.keys(incomingSales.byDay);
-    const coveredDates = new Set();
+
     for (let i = 0; i < incomingDates.length; i += 1) {
       const dateKey = incomingDates[i];
       if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
-      salesData.byDay[dateKey] = incomingSales.byDay[dateKey];
-      coveredDates.add(dateKey);
+      const bucket = incomingSales.byDay[dateKey];
+      if (!bucket || typeof bucket !== 'object') continue;
+      const codes = Object.keys(bucket);
+      for (let j = 0; j < codes.length; j += 1) {
+        const row = bucket[codes[j]];
+        if (!Array.isArray(row)) continue;
+        if ((Number(row[0]) || 0) > 0 || (Number(row[2]) || 0) > 0 || (Number(row[4]) || 0) > 0) {
+          cajaDatesSet.add(dateKey);
+        }
+        if ((Number(row[1]) || 0) > 0 || (Number(row[3]) || 0) > 0 || (Number(row[7]) || 0) > 0) {
+          notaDatesSet.add(dateKey);
+        }
+      }
+    }
+    if (Array.isArray(incomingSales.docs)) {
+      for (let i = 0; i < incomingSales.docs.length; i += 1) {
+        const d = incomingSales.docs[i];
+        if (!d || typeof d.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d.date)) continue;
+        if (d.channel === 'caja') cajaDatesSet.add(d.date);
+        else if (d.channel === 'nota') notaDatesSet.add(d.date);
+      }
+    }
+
+    for (let i = 0; i < incomingDates.length; i += 1) {
+      const dateKey = incomingDates[i];
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
+      const incomingBucket = incomingSales.byDay[dateKey];
+      if (!incomingBucket || typeof incomingBucket !== 'object') continue;
+
+      if (cajaDatesSet.has(dateKey)) {
+        // Dia con actividad de Caja en el archivo nuevo: reemplazo normal del dia
+        salesData.byDay[dateKey] = incomingBucket;
+      } else if (salesData.byDay[dateKey] && typeof salesData.byDay[dateKey] === 'object') {
+        // Dia de periodo cerrado que solo trae Notas arrastradas: conservar Caja intacta
+        const existingBucket = salesData.byDay[dateKey];
+        const mergedBucket = {};
+        const allCodes = new Set([
+          ...Object.keys(existingBucket),
+          ...Object.keys(incomingBucket),
+        ]);
+        for (const code of allCodes) {
+          const exRow = Array.isArray(existingBucket[code]) ? existingBucket[code] : null;
+          const inRow = Array.isArray(incomingBucket[code]) ? incomingBucket[code] : null;
+          const caja0 = exRow ? Number(exRow[0]) || 0 : 0;
+          const caja2 = exRow ? Number(exRow[2]) || 0 : 0;
+          const caja4 = exRow ? Number(exRow[4]) || 0 : 0;
+          const caja5 = exRow ? Number(exRow[5]) || 0 : 0;
+          const caja6 = exRow ? Number(exRow[6]) || 0 : 0;
+          const caja10 = exRow ? Number(exRow[10]) || 0 : 0;
+
+          const nota1 = inRow ? Number(inRow[1]) || 0 : 0;
+          const nota3 = inRow ? Number(inRow[3]) || 0 : 0;
+          const nota7 = inRow ? Number(inRow[7]) || 0 : 0;
+          const nota8 = inRow ? Number(inRow[8]) || 0 : 0;
+          const nota9 = inRow ? Number(inRow[9]) || 0 : 0;
+
+          if (
+            caja0 !== 0 || caja2 !== 0 || caja4 !== 0 ||
+            nota1 !== 0 || nota3 !== 0 || nota7 !== 0
+          ) {
+            mergedBucket[code] = [
+              caja0, nota1, caja2, nota3, caja4,
+              caja5, caja6, nota7, nota8, nota9, caja10,
+            ];
+          }
+        }
+        salesData.byDay[dateKey] = mergedBucket;
+      } else {
+        salesData.byDay[dateKey] = incomingBucket;
+      }
     }
 
     if (incomingSales.ratesByDay && typeof incomingSales.ratesByDay === 'object') {
@@ -655,7 +765,7 @@ function createStoreRuntime({
     }
 
     if (Array.isArray(incomingSales.docs)) {
-      mergeSalesDocs(incomingSales.docs, coveredDates);
+      mergeSalesDocs(incomingSales.docs, cajaDatesSet, notaDatesSet);
     }
 
     mergeRegisterClosures(incomingSales);
@@ -2327,6 +2437,22 @@ function createStoreRuntime({
     for (let i = 0; i < incomingInvoices.length; i += 1) {
       const doc = incomingInvoices[i];
       if (!doc || !doc.key || doc.docType !== 'factura') continue;
+
+      // Migracion retrocompatible: si existe llave legacy compra:<auto> con MISMA fecha y docNumber,
+      // reemplazarla para no duplicar. Si tiene OTRA fecha (reinicio tras cierre de periodo), conservar AMBAS.
+      if (doc.auto !== undefined && doc.auto !== null) {
+        const legacyKey = `compra:${doc.auto}`;
+        const existingLegacy = purchasesData.invoices[legacyKey];
+        if (
+          legacyKey !== doc.key &&
+          existingLegacy &&
+          existingLegacy.date === doc.date &&
+          String(existingLegacy.docNumber || '').trim() === String(doc.docNumber || '').trim()
+        ) {
+          delete purchasesData.invoices[legacyKey];
+        }
+      }
+
       purchasesData.invoices[doc.key] = doc;
 
       const rate = resolveRateForDate(doc.date, doc.exchangeRate);
@@ -2337,10 +2463,19 @@ function createStoreRuntime({
         const entryId = `compra:${doc.key}:${line.code}:${j}`;
         if (!productCostHistory[line.code]) productCostHistory[line.code] = [];
         const arr = productCostHistory[line.code];
-        const existsIdx = arr.findIndex((e) => e.id === entryId);
 
         const catItem = getCatalogInfoForCode(line.code);
         const m = computePurchaseMetrics(line, catItem, 10);
+        const existsIdx = arr.findIndex(
+          (e) =>
+            e.id === entryId ||
+            (e.source === 'compra' &&
+              e.date === doc.date &&
+              String(e.docNumber || '').trim() === String(doc.docNumber || '').trim() &&
+              (e.supplierCode || '') === (doc.supplierCode || '') &&
+              Math.abs((e.costUsd || 0) - m.unitCostUsd) <= 0.0005 &&
+              Math.abs((e.qty || 0) - m.qty) <= 0.001)
+        );
         const record = {
           id: entryId,
           date: doc.date,
